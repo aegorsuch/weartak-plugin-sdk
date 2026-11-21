@@ -67,12 +67,88 @@ The generated AARs are in `build/outputs/aar/`. The WearTAK plugin template cons
 - Optional v1 PKCS#12 staging capability on the v3 host control; versioned independently.
 - Optional v1 typed server package capability (receive + host-owned export) on the v3 host control.
 - Optional extensions negotiated through `PluginInitParcel.hostExtras`: MOPP/PPE control v1 and plugin route status v1.
+- Optional plugin-owned Ditto runtime endpoint v1, independently versioned with host-neutral ownership.
 
 The v3 initializer is appended to the base AIDL surface so existing v1/v2 Binder transaction IDs remain unchanged. PCM subscriptions are idempotent, carry the original host chunk sequence and timestamps, and use the fixed WearTAK capture format advertised by `HostCapabilitiesV3Parcel`.
 
 The v3 sources match upstream `WEARTAK-261` commit
 `8f08374b69ed0dd0cfbffc22487a2e016a9abf72`. Consumers requiring v3 must not use
 older SDK main-branch artifacts that omit this API.
+
+### Optional Ditto runtime v1
+
+`com.weartak.plugin.sdk.dittoruntime.aidl.IDittoRuntimeV1` is a separate
+plugin-owned Binder interface; it does not extend the plugin lifecycle or define
+ownership protocol types. Both hosts bind the explicit host-neutral runtime
+component and action in `DittoRuntimeContract`, then acquire its exclusive
+lease through `acquire(session, hostControl)`; `release(session, generation)`
+ends it. The runtime service uses the contract's signature-level binding
+permission. Hosts must verify the plugin
+package and signer before binding; the plugin must verify calling UID, package
+and signer against the authorized host on every call. The legacy Tracker-only
+discovery endpoint remains separate but must share the same exclusive owner.
+Absence or an unsupported version means unavailable, not readiness.
+No database, query, credentials, or identity provisioning API is exposed here.
+
+The public SDK includes the unchanged `com.weartak.plugin.sdk.ditto.v1`
+discovery and ownership wire types. `quiesceBundledEngine()` may return true
+only after the bundled native Ditto instance and transport are closed and all
+subscriptions and workers have terminated. A false or uncertain result must
+deny the lease. Merely stopping synchronization is not sufficient. Acquisition
+must fence all endpoints against the same owner; local fencing alone is not
+proof of cross-host exclusion.
+
+The separately versioned legacy community-identity control is also included in
+the public SDK for host/plugin interoperability. `PluginInitParcel.hostExtras`
+may carry its version and Binder only, never raw identity or credentials. The
+host must authenticate the calling plugin and gate identity reads on the active
+authorized lease; failed authorization or inactive sessions return the contract's
+failure status without identity. Implementations enforce the existing 16,384
+character encoded maximum and 65,536-byte decompressed maximum. The encoded
+community identity contains key and license material and must never be logged.
+This control is not part of the runtime data API.
+
+Every runtime method carries the session Binder; all except initial acquisition
+also carry the generation returned by acquisition. On every call the plugin must
+authenticate the actual Binder calling UID, package, and signer. After
+acquisition it must also validate the caller against the current exclusive
+owner and check the session Binder and generation against the active lease,
+rejecting stale, revoked, dead, or non-owner callers. Never trust a
+caller-supplied identity.
+Validation and authorization must also apply to local-interface calls; establish
+and document the UID boundary when deployed in-process.
+
+`getStatus`, `start`, `stop`, `publishCot`, `sendChat`, `registerListener`, and
+`unregisterListener` return `DittoRuntimeResultParcel`: `OK` includes a status
+snapshot; failure codes carry no status or sensitive details. Unknown codes and
+states are not success or readiness. `READY` alone indicates readiness; start
+and stop acceptance need not mean the transition has completed. Calls are
+synchronous: run off the UI thread, and treat Binder transport failure as an
+unknown outcome rather than success or an automatic retry. Start/stop and
+listener registration/removal are idempotent for the same active lease.
+`STOPPED` is reported only after every runtime worker and transport has stopped
+and the native Ditto instance is absent or `Ditto.close()` has succeeded. Close
+failure, timeout, or any uncertain teardown must never be reported as `STOPPED`.
+An ownership release result alone does not establish this runtime status.
+
+CoT carries one complete XML event (including tracks); chat carries opaque
+conversation and message IDs, text, and UTC epoch milliseconds. Implementations
+must enforce `DittoRuntimeValidator` limits on both calls and callbacks, reject
+invalid or oversized inputs with `INVALID_ARGUMENT`, and validate CoT and chat
+domain semantics before use. Limits are UTF-8 bytes: CoT 32,700, chat text
+16,384, each ID 128; empty/blank or malformed Unicode and negative timestamps
+are invalid. These limits do not replace safe XML parsing. No payload, secret,
+or credential logging is permitted.
+
+At most eight listeners per lease; duplicate registration is idempotent and a
+ninth distinct listener returns `LIMIT_EXCEEDED`. Implementations must bound
+callback production and handle slow or dead recipients without unbounded queues.
+Callbacks are one-way and carry the session and generation, so hosts must discard
+stale or invalid payloads. Implementations must unregister on listener Binder
+death or lease termination, stop the runtime and suppress further delivery when
+the lease ends, and release lease-scoped resources. Already queued callbacks may
+arrive after removal or revocation; recipients must verify the current lease.
+Do not invoke callbacks while holding ownership locks.
 
 ### Optional PKCS#12 staging v1
 

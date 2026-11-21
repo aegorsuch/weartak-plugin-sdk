@@ -13,3 +13,9 @@
 -keep class com.weartak.plugin.sdk.routestatus.model.** implements android.os.Parcelable {
     public static final ** CREATOR;
 }
+-keep class com.weartak.plugin.sdk.dittoruntime.aidl.** { *; }
+-keep class com.weartak.plugin.sdk.dittoruntime.model.** implements android.os.Parcelable {
+    public static final ** CREATOR;
+}
+-keep class com.weartak.plugin.sdk.ditto.v1.** { *; }
+-keep class com.weartak.plugin.sdk.community.v1.** { *; }

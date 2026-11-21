@@ -92,12 +92,16 @@ class ParcelRoundTripTest {
             DeviceStatusParcel(
                 online = true,
                 summary = "ok",
-                telemetry = Bundle().apply { putInt("bat", 80) },
+                telemetry = Bundle().apply {
+                    putInt("bat", 80)
+                    putString(DeviceStatusContract.KEY_TAK_UID, "test-uid")
+                },
             ),
         )
         assertEquals(true, dev.online)
         assertEquals("ok", dev.summary)
         assertEquals(80, dev.telemetry.getInt("bat"))
+        assertEquals("test-uid", dev.telemetry.getString(DeviceStatusContract.KEY_TAK_UID))
 
         val hostCaps = roundTrip(
             HostCapabilitiesParcel(
