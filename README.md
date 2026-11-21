@@ -163,6 +163,94 @@ recovery, remote sender trust or permission to restart the bundled engine.
 Real cross-process authorization, races, drain and teardown require verification
 before this capability can be enabled.
 
+#### Experimental selected PDL transfer
+
+`com.weartak.plugin.sdk.pdltransfer.v1` is a separate, optional host-owned
+control for migrating the selected COMMUNITY or CUSTOM source and its effective
+encoded identity. It is not implemented or advertised by the SDK. Only the
+exact version and Binder may appear in `PluginInitParcel.hostExtras`; never put
+the source, identity, transfer ID or nonce there. Binder possession is not
+authorization. Authenticate the actual caller UID, package, current signer and
+live transport session on every call, and fence the control on replacement or
+death. Never log the identity, nonce, equality fingerprints or a result Bundle.
+
+The plugin chooses a bounded immutable transfer ID. The host allows one
+outstanding transfer per session and reads source and effective identity from
+one consistent selection snapshot. A successful `read` Bundle contains only
+`code` (int), `transferId` (string), `source` (int), `identity` (string) and
+`nonce` (16-byte array). The nonce is cryptographically random, bound to that
+transfer and exposed only in a successful response. A repeated read of the same
+transfer in the same live session returns the same content and nonce while the
+snapshot remains valid. Other transfers are busy. Failure Bundles contain only
+`code`. Unknown codes, unexpected fields and malformed responses fail closed.
+The identity limit is 16,384 UTF-16 units. Oversized values fail explicitly;
+never truncate. Empty, invalid or expired CUSTOM selections are transferred
+unchanged and must not silently fall back to COMMUNITY. Unknown stored source
+values fail closed. Migration does not itself validate startup eligibility.
+
+Before `acknowledge`, the plugin durably stages and reads back the complete
+source, identity, transfer ID and nonce, without changing its prior confirmed
+selection. The host checks the exact session, transfer, caller and nonce and
+revalidates both source and effective identity against one serialized selection
+update. All selection writers must participate in that serialization. The
+host retains its originals. A successful acknowledgment confirms only this
+point-in-time comparison; it does not prove plugin honesty, later revocation or
+native shutdown. A same-session acknowledgment retry may report the prior
+success only after authenticated current-state checks prove it still applies.
+Lost replies, death, changed selection or any unprovable outcome remain
+uncertain; keep staged data inactive and perform a fresh authenticated transfer
+after reconnect. A separate lifecycle fence is required for subsequent host
+selection changes. No ownership lock may be held across Binder or other IPC.
+
+#### Experimental point operations
+
+`com.weartak.plugin.sdk.point.v1` defines an optional, separate host control
+and plugin callback for point upserts and deletes. The SDK implements neither
+endpoint and does not advertise this protocol. The host may offer the exact
+version and `IPointHostV1` Binder in `PluginInitParcel.hostExtras` using
+`PointContractV1.EXTRA_VERSION` and `EXTRA_CONTROL`. The plugin registers an
+`IPointEndpointV1` for the current host-issued transport session. Registration
+and every operation require actual Binder UID, package, current signer and
+connection checks; recheck the session before side effects. A Binder handle,
+session ID, peer, owner or callsign supplied in a parcel is not authentication.
+Close or replacement fences the control and callback. No existing V1 interface
+or parcel layout changes.
+
+Each operation carries a direction, kind, stable origin operation ID, owner,
+point UID, original event time, canonical revision and optional peer and
+callsign. Remote operations require the peer; local operations do not supply
+one. The host maps the plugin's peer to its existing source namespace and
+preserves local ownership. A remote delete removes only that source's copy and
+must not remove a newer or locally owned point. The owner and peer are logical
+attribution, not authenticated remote authority. Revision is the lowercase
+SHA-256 of reconstructed canonical Ditto CoT, not necessarily the original
+outbound XML. It may be absent only for a host-to-plugin upsert; its successful
+result supplies the computed revision. A delete carries the original revision
+and event time plus deletion time. Existing unpublished local deletes remain
+local-only; published deletes require the original point record.
+
+Payload kind and length are explicit. Upserts carry UTF-8 CoT up to 256 KiB;
+host-to-plugin published deletes carry the point-specific original JSON record
+up to 384 KiB; plugin-to-host deletes have no payload. A payload is sent via
+the supplied file descriptor as exactly the declared number of bytes followed
+by EOF, without a separate length prefix. Reject malformed, truncated, extra or
+oversized data and validate the point-specific schema and metadata against the
+decoded content; never truncate or log payloads. Receivers must use bounded
+workers, deadlines and cancellation, own and close descriptors, and fence
+transfers on connection death or session replacement. Senders must write
+concurrently with synchronous calls rather than block the Binder or UI thread.
+
+`LOCAL_PROCESSED` is not a durable commit or remote delivery.
+`DURABLE_COMMITTED` may be returned only after the receiver actually commits
+the mutation and same-operation deduplication atomically. `RETRYABLE`,
+`REJECTED`, `UNKNOWN` and `LOCAL_POINT_PROTECTED` are distinct outcomes;
+unknown codes and transport failures fail closed. Retry an uncertain operation
+with the same ID and identical content; reject reuse of an ID for different
+content. Do not clear durable pending work on local processing alone.
+This contract does not implement persistence, replay, migration, reconciliation,
+or native shutdown. Existing records and watermarks require a separately
+verified point-specific migration and recovery before activation.
+
 Every runtime method carries the session Binder; all except initial acquisition
 also carry the generation returned by acquisition. On every call the plugin must
 authenticate the actual Binder calling UID, package, and signer. After

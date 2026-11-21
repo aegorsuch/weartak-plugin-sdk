@@ -20,3 +20,5 @@
 -keep class com.weartak.plugin.sdk.ditto.v1.** { *; }
 -keep class com.weartak.plugin.sdk.community.v1.** { *; }
 -keep class com.weartak.plugin.sdk.dittostartup.v1.** { *; }
+-keep class com.weartak.plugin.sdk.point.v1.** { *; }
+-keep class com.weartak.plugin.sdk.pdltransfer.v1.** { *; }
