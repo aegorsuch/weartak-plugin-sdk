@@ -126,5 +126,14 @@ try {
     Write-Output "Combined SDK Windows SHA-256: $hash"
     Write-Output "SDK commit=$sdkCommit tree=$sdkTree core commit=$coreCommit tree=$coreTree overlay=$inventoryHash"
 } finally {
-    if (Test-Path -LiteralPath $work) { [IO.Directory]::Delete("\\?\$work", $true) }
+    if (Test-Path -LiteralPath $work) {
+        $extended = "\\?\$work"
+        foreach ($file in [IO.Directory]::EnumerateFiles($extended, '*', [IO.SearchOption]::AllDirectories)) {
+            $attributes = [IO.File]::GetAttributes($file)
+            if ($attributes -band [IO.FileAttributes]::ReadOnly) {
+                [IO.File]::SetAttributes($file, ($attributes -band (-bnot [int][IO.FileAttributes]::ReadOnly)))
+            }
+        }
+        [IO.Directory]::Delete($extended, $true)
+    }
 }
