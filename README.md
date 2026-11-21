@@ -167,7 +167,9 @@ before this capability can be enabled.
 
 `com.weartak.plugin.sdk.pdltransfer.v1` is a separate, optional host-owned
 control for migrating the selected COMMUNITY or CUSTOM source and its effective
-encoded identity. It is not implemented or advertised by the SDK. Only the
+encoded identity. It does not preserve inactive custom identity or enabled
+state; complete migration requires the separate `pdlsnapshot.v1` control. It
+is not implemented or advertised by the SDK. Only the
 exact version and Binder may appear in `PluginInitParcel.hostExtras`; never put
 the source, identity, transfer ID or nonce there. Binder possession is not
 authorization. Authenticate the actual caller UID, package, current signer and
@@ -250,6 +252,132 @@ content. Do not clear durable pending work on local processing alone.
 This contract does not implement persistence, replay, migration, reconciliation,
 or native shutdown. Existing records and watermarks require a separately
 verified point-specific migration and recovery before activation.
+
+#### Experimental paired point cutover and readiness
+
+`pointcutover.v1.IPointCutoverV1` exposes one session-bound paired snapshot and
+an acknowledgement; `activation.v1.ITransportReadinessV1` separately promotes
+that same preactivation registration. Each control is optional and independently
+versioned, using its contract's version and Binder extras. Existing V1 interfaces
+and parcel layouts are unchanged. Neither control is implemented by this SDK.
+
+The point snapshot is a bounded, immutable, read-only regular file: `WTPAIR01`,
+then big-endian unsigned version, local count and watermark count, followed by
+sorted records. Each record contains a 64-byte lowercase hexadecimal key, a
+big-endian unsigned JSON byte length and exact strict UTF-8 JSON. Per-store JSON
+is limited to 8 MiB; local records to 4096 and 384 KiB each, watermarks to 8192,
+and the complete frame to 17,612,820 bytes. Read metadata carries the exact
+length, counts, SHA-256, transfer ID and nonce. Receivers must verify every
+bound, type, record, order, digest and EOF, use bounded cancellable I/O and close
+descriptors. Unrepresentable legacy strings fail closed, never get replaced.
+
+Authenticate each call against the live binding, actual UID, package, signer,
+callback and session; possession of an ID or Binder is not authorization. The
+plugin durably imports and reads back both stores and a completion marker before
+ACK. The host rechecks the complete original snapshots and persistent writer
+fence, retains originals, and treats ACK as plugin attestation, not independent
+proof. Lost replies, timeout, death or change remain uncertain.
+
+Before native startup, negotiate a false-runtime registration and permit only
+authenticated migration. Normal traffic stays unavailable. After migration and
+startup, promotion revalidates the live binding, source and fence; it uses the
+same session without replacing or resetting admission state. A lost promotion
+reply requires admission closure and proven revoke/drain, not status-only
+recovery. `cutover.v1.ICutoverCompletionV1` separately exposes authenticated
+one-time migration state and completion. The host persists `PREPARED` with a
+random 128-bit cutover ID, frozen snapshots and writer fences. After importing,
+reading back and acknowledging PDL and paired points, the plugin persists an
+immutable original migration receipt with that ID. The host revalidates the
+binding, acknowledgements and frozen state, then persists `COMPLETED` before
+confirming; a matching plugin receipt is an authenticated attestation, not
+independent proof. A later binding must reconcile the completed ID against its
+own intact receipt and obtain a binding-specific grant before promotion. It
+must never reimport frozen data after completion; a missing or mismatched
+receipt requires recovery. Lost commit replies require revoking and draining
+the old attempt before reconciliation; state alone cannot prove drain or
+promotion. Do not log IDs or identity data.
+
+During one-time PDL migration the host durably freezes its legacy
+identity writers and bundled runtime, retains original data and never falls
+back to the bundled owner after the freeze. The separately negotiated
+`pdlsnapshot.v1` dedicated migration control preserves enabled state, selected
+source, Community identity and nullable retained custom identity in one frozen
+snapshot; null and empty differ. Enabled is point-in-time only: host policy
+remains authoritative and its latest revision must be reconciled before
+promotion. The effective identity is derived without truncation or fallback
+from those fields. This control does not replace live managed policy; never
+transport identity data in generic messages. The plugin owns later identity
+settings and local reconfiguration. It must retain its dirty recovery fence
+and prohibit restart until its own shutdown is proven. Successful completion
+of [Ditto 4.14.7 `close()`](https://software.ditto.live/android/Ditto/4.14.7/api-reference/ditto/live.ditto/-ditto/close.html)
+shuts down Ditto and releases its resources, but app-owned work and admitted
+calls must also drain. A void lifecycle stop, close invocation, exception or
+timeout does not prove completion. The host separately revokes admission and
+drains its admitted effects. Rollback or another owner requires a separately
+verified shutdown protocol. Production remains disabled until authentication,
+persistence, crash recovery and lifecycle behavior are implemented and verified.
+
+#### Experimental host enable policy
+
+`enablepolicy.v1` is an optional same-binding host control for the enabled
+setting, not identity or command transport. The host remains authoritative for
+local enable requests, phone management and Android managed updates. It
+serializes lock checks and changes against a durable monotonic revision; managed
+batch updates retain their distinct authority and unrelated settings. Existing
+local-editor and privileged-command checks remain path-specific.
+
+The plugin registers a death-linked callback before reading state. Its
+notifications are lossy hints: resynchronize after reconnect and fail closed
+when policy is unavailable. `ACCEPTED_PENDING` is host admission, not plugin
+application; an ambiguous request has no promised idempotent retry. The plugin
+fences and drains affected work and durably applies the latest revision before
+reporting `APPLIED`. Stale reports cannot clear pending; `FAILED` remains for
+that revision until successful application or a newer pending revision. Both
+sides must fence admissions through policy transitions and reconstruct volatile
+phone state before reopening.
+This wire implements none of those guarantees; production remains gated.
+
+#### Experimental bounded CoT stream
+
+`cotstream.v1` is an optional independently negotiated wire schema on the same
+promoted authenticated transport session; it does not implement a transport or
+authorize CoT. It covers PLI, chat and alerts only; point mutations use the
+separate typed point protocol. Credentials, enrollment, identity provisioning,
+privileged commands, routes and unclassified content are excluded. Origin and
+category must come from the trusted producer or collection and must be checked
+against strict structural and semantic allowlists before side effects. Remote
+peer and source fields are unverified attribution, not proof of authorship.
+Host-local authority cannot be inferred from caller-supplied sender metadata.
+
+Each message carries a stable ID, channel, origin, category, bounded metadata,
+exact length and SHA-256. Attribution fields are limited to 512 UTF-16 units
+and 1536 UTF-8 bytes; message and channel IDs are limited to 128 of each.
+Host-to-plugin requires a deadline; plugin-to-host requires a peer and omits the
+deadline. Reject unsupported metadata, malformed Unicode, direction mismatch,
+and oversized input without truncation. Downstream support for wider attribution
+has not been established.
+
+The sender provides a fresh read-only regular-file descriptor at offset zero
+for an immutable 1..262144-byte UTF-8 XML snapshot. The receiver verifies file
+type and access mode, exact bounded length, digest, strict UTF-8, EOF and
+authorized CoT semantics before side effects; use bounded cancellable work and
+close descriptors on all paths. Atomically choose the negotiated inline or
+stream route and reserve the same ID and capacity in shared accounting. A
+matching duplicate cannot redeliver and does not imply completion; changed
+metadata or digest is a conflict. `ADMITTED_VOLATILE` means queued locally,
+`LOCAL_PROCESSED` means local processing completed; neither promises durability
+or peer receipt. `CHANNEL_SUBMITTED` requires a confirmed local Ditto write and
+shared delivery accounting.
+
+Authenticate every call and registration against the actual Binder UID,
+package, current signer, session, binding and callback. Register one endpoint
+only, linked to death, without replacement or accounting reset; callbacks must
+be ready before admission. On failed or uncertain registration, death, timeout
+or lost reply, close admission, cancel and close descriptors, and prove both
+directions drained before reuse or restart. Never blindly retry or fall back
+after an ambiguous response. This schema does not provide authorization,
+shared accounting, a retained producer outbox, restart recovery or drain proof;
+production activation remains blocked until those are implemented and verified.
 
 Every runtime method carries the session Binder; all except initial acquisition
 also carry the generation returned by acquisition. On every call the plugin must

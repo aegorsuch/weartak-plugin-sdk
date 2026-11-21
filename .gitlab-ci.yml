@@ -2,9 +2,6 @@ include:
   - project: devsecops/gitlab-ci-common
     ref: master
     file: /template/artifactory_token_service.yml
-  - project: devsecops/gitlab-ci-common
-    ref: master
-    file: /template/artifactory_token_service_ps.yml
 
 before_script: []
 
@@ -72,52 +69,3 @@ sdk-check:
 
 # No release job: signing credentials and trusted-signer verification are not
 # configured. Unsigned AARs must not become CI downloads or GitHub release assets.
-
-verify-combined-sdk-linux:
-  extends: .artifactory_credentials
-  stage: verify
-  image: eclipse-temurin:17-jdk-jammy
-  tags:
-    - linux-canary
-  timeout: 45 minutes
-  parallel: 2
-  variables:
-    ANDROID_HOME: "$CI_PROJECT_DIR/.android-sdk"
-    GRADLE_USER_HOME: "$CI_PROJECT_DIR/.gradle"
-    GIT_DEPTH: "0"
-    ANDROID_COMMAND_LINE_TOOLS_SHA256: "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258"
-  before_script:
-    - !reference [sdk-check, before_script]
-    - apt-get install -y --no-install-recommends git
-  script:
-    - bash gradle/tests/probe-combined-sdk-linux.sh
-  cache: []
-  rules:
-    - if: '$CI_DEBUG_TRACE && $CI_DEBUG_TRACE != "false" && $CI_DEBUG_TRACE != "FALSE" && $CI_DEBUG_TRACE != "0"'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "aegorsuch-weartak-313-ditto-runtime-sdk"'
-
-verify-combined-sdk-windows:
-  extends: .artifactory_service_create_token_ps
-  stage: verify
-  image: ${TAK_REGISTRY_HOST}/devsecops/vs2022-fortify-builder:6.0.0
-  tags:
-    - k8s-windows-2022-docker
-  timeout: 45 minutes
-  parallel: 2
-  variables:
-    ANDROID_HOME: "$CI_PROJECT_DIR/.android-sdk"
-    GRADLE_USER_HOME: "$CI_PROJECT_DIR/.gradle"
-    GIT_DEPTH: "0"
-  before_script:
-    - !reference [.artifactory_service_create_token_ps, before_script]
-    - $env:ARTIFACTORY_USER = $env:GITLAB_USER_EMAIL
-    - $env:ARTIFACTORY_PASSWORD = $env:CI_JOB_ARTIFACTORY_TOKEN
-    - .\gradle\tests\setup-android-windows.ps1
-  script:
-    - .\gradle\tests\probe-combined-sdk-windows.ps1
-  cache: []
-  rules:
-    - if: '$CI_DEBUG_TRACE && $CI_DEBUG_TRACE != "false" && $CI_DEBUG_TRACE != "FALSE" && $CI_DEBUG_TRACE != "0"'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "aegorsuch-weartak-313-ditto-runtime-sdk"'
