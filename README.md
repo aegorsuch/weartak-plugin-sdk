@@ -108,6 +108,61 @@ character encoded maximum and 65,536-byte decompressed maximum. The encoded
 community identity contains key and license material and must never be logged.
 This control is not part of the runtime data API.
 
+#### Experimental lease-bound startup identity
+
+`com.weartak.plugin.sdk.dittostartup.v1.IDittoStartupIdentityV1` is an additive,
+host-owned control, separate from the runtime data API and legacy Community V1.
+It is not implemented or advertised by this SDK. The host may offer its Binder
+and exact version in `PluginInitParcel.hostExtras` only after authenticating the
+plugin; Binder possession and the version do not authorize a read.
+
+Each control is permanently bound to one authenticated connection, session
+Binder and positive generation. Before each call, capture the actual Binder UID
+and authenticate the package and current signer outside ownership locks; under
+the revocation lock recheck that identity snapshot, connection, lease and gate.
+After loading the selected identity, recheck before authorizing a response.
+Package updates and Binder death are observed asynchronously. A dead, replaced,
+stale or unauthorized caller must never receive identity.
+
+`readStartup` accepts a positive, strictly increasing, never-reused read ID;
+only one read may be outstanding per lease. Register it before loading data.
+On success the Bundle contains only code, matching read ID, validated TAK UID,
+encoded selected identity and a host-generated unpredictable 16-byte nonce,
+unique to that read and bound to its lease and read ID. Fields and types are
+`code` (int), `readId` (long), `uid` (string), `identity` (string) and `nonce`
+(byte array). A failure contains only its code and no sensitive data.
+The host rejects unavailable/placeholder UIDs, enforces the declared UTF-16
+and strict UTF-8 bounds, the existing encoded and decompressed identity limits,
+does not log any of them, and does not create new durable copies.
+`isValidReadResult` checks response shape and bounds only; it cannot establish
+authentication, an active lease, identity validity or nonce unpredictability.
+
+`finishRead` requires the matching nonce and `USED` or `DISCARDED`. Call it only
+after the original synchronous read returned and the bounded startup handoff
+finished, or the result was discarded. Nonce possession demonstrates receipt
+by the trusted caller, not honest use or erasure. Reject incorrect, reused or
+stale nonces without changing any outstanding read. The plugin fences new local
+uses first, then `beginDrain` closes host read admission without waiting.
+`finalizeRevoke` returns `PENDING` until every issued response is acknowledged;
+it succeeds only after the drain. Acknowledgment closes bookkeeping, not the
+native engine. Host-originated revocation also requires confirmed plugin-side
+fencing and drain. Do not hold ownership locks across Binder, package-manager,
+identity loading or native calls. Lost replies or acknowledgments, timeout,
+death, failed drain or uncertain shutdown retain the ownership fence; no
+idempotent recovery from a lost acknowledgment is defined. Read IDs never wrap
+or repeat within a lease. Host may retire a failed read without acknowledgment
+only when it knows no sensitive response was issued. A lost reply or malformed
+success, including a missing nonce, leaves the read uncertain; never retry it
+as a clean read. Local fencing must serialize with startup side effects.
+
+An already-authorized Binder reply may arrive after revocation or death is
+observed and cannot be recalled. The plugin must revalidate its exact lease
+before admitting any use and discard stale results; no callback or nonce proves
+that copied bytes were erased. This protocol does not establish native teardown,
+recovery, remote sender trust or permission to restart the bundled engine.
+Real cross-process authorization, races, drain and teardown require verification
+before this capability can be enabled.
+
 Every runtime method carries the session Binder; all except initial acquisition
 also carry the generation returned by acquisition. On every call the plugin must
 authenticate the actual Binder calling UID, package, and signer. After
