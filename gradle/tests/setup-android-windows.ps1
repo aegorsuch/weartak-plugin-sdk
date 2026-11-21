@@ -1,15 +1,23 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-if (-not (Get-Command java -ErrorAction SilentlyContinue) -or -not (Get-Command javac -ErrorAction SilentlyContinue)) {
-    throw 'Windows runner image must provide JDK 17'
-}
-$version = (& javac -version | Out-String)
-if ($LASTEXITCODE -ne 0 -or $version -notmatch '^javac 17([.\s]|$)') { throw 'Windows runner image must provide JDK 17' }
 if (-not $env:ANDROID_HOME) { throw 'ANDROID_HOME is required' }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$jdkArchive = Join-Path $env:CI_PROJECT_DIR 'temurin-jdk17-windows.zip'
+$jdkRoot = Join-Path $env:CI_PROJECT_DIR '.jdk17'
 $archive = Join-Path $env:CI_PROJECT_DIR 'android-command-line-tools-windows.zip'
 $extract = Join-Path $env:CI_PROJECT_DIR 'android-command-line-tools-windows'
 try {
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_windows_hotspot_17.0.21.1_2.zip' -OutFile $jdkArchive
+    if ((Get-FileHash -LiteralPath $jdkArchive -Algorithm SHA256).Hash -ne 'eafba0944f777abdc74d5aad16049c9b5a1275b6ce99e2939ba9f7f3e6f08c87') {
+        throw 'JDK archive hash mismatch'
+    }
+    Expand-Archive -LiteralPath $jdkArchive -DestinationPath $jdkRoot
+    $jdkDirectories = @(Get-ChildItem -LiteralPath $jdkRoot -Directory)
+    if ($jdkDirectories.Count -ne 1) { throw 'Unexpected JDK archive layout' }
+    $env:JAVA_HOME = $jdkDirectories[0].FullName
+    $env:PATH = (Join-Path $env:JAVA_HOME 'bin') + ';' + $env:PATH
+    $version = (& javac -version | Out-String)
+    if ($LASTEXITCODE -ne 0 -or $version -notmatch '^javac 17([.\s]|$)') { throw 'JDK 17 setup failed' }
     Invoke-WebRequest -UseBasicParsing -Uri 'https://dl.google.com/android/repository/commandlinetools-win-11076708_latest.zip' -OutFile $archive
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '4d6931209eebb1bfb7c7e8b240a6a3cb3ab24479ea294f3539429574b1eec862') {
         throw 'Android command-line tools hash mismatch'
@@ -24,6 +32,7 @@ try {
     & $manager "--sdk_root=$env:ANDROID_HOME" 'platforms;android-34' 'build-tools;34.0.0'
     if ($LASTEXITCODE -ne 0) { throw 'Android SDK package installation failed' }
 } finally {
+    if (Test-Path -LiteralPath $jdkArchive) { Remove-Item -LiteralPath $jdkArchive -Force }
     if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive -Force }
     if (Test-Path -LiteralPath $extract) { Remove-Item -LiteralPath $extract -Recurse -Force }
 }
