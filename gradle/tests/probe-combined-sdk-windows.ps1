@@ -54,11 +54,32 @@ try {
     $coreZip = Join-Path $work 'core.zip'
     $sdkZip = Join-Path $work 'sdk.zip'
     Invoke-Git @('-C', $core, 'archive', '--format=zip', "--output=$coreZip", $coreCommit, 'ci/plugin-sdk-transport')
-    Invoke-Git @('-C', $env:CI_PROJECT_DIR, 'archive', '--format=zip', "--output=$sdkZip", $sdkCommit)
+    Invoke-Git @('-C', $env:CI_PROJECT_DIR, '-c', 'core.autocrlf=false', 'archive', '--format=zip', "--output=$sdkZip", $sdkCommit)
     $coreFiles = Join-Path $work 'core'
     $sdk = Join-Path $work 'sdk'
     Expand-Archive -LiteralPath $coreZip -DestinationPath $coreFiles
     Expand-Archive -LiteralPath $sdkZip -DestinationPath $sdk
+    $tracked = @(Invoke-Git @('-C', $env:CI_PROJECT_DIR, 'ls-tree', '-r', '--name-only', $sdkCommit))
+    foreach ($path in $tracked) {
+        if ($path -cnotmatch '^[A-Za-z0-9._/-]+$' -or $path.Split('/') -contains '..') {
+            throw 'Invalid SDK source path'
+        }
+        $destination = Join-Path $sdk $path.Replace('/', '\')
+        if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) { throw 'SDK archive is missing a tracked file' }
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo.FileName = (Get-Command git).Source
+        $process.StartInfo.Arguments = "cat-file blob ${sdkCommit}:$path"
+        $process.StartInfo.WorkingDirectory = $env:CI_PROJECT_DIR
+        $process.StartInfo.UseShellExecute = $false
+        $process.StartInfo.RedirectStandardOutput = $true
+        if (-not $process.Start()) { throw 'Git blob read failed' }
+        $output = [IO.File]::Open($destination, [IO.FileMode]::Create, [IO.FileAccess]::Write)
+        try { $process.StandardOutput.BaseStream.CopyTo($output) }
+        finally { $output.Dispose() }
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw 'Git blob read failed' }
+        $process.Dispose()
+    }
     $archive = Join-Path $coreFiles 'ci\plugin-sdk-transport\transport-v1-overlay.zip'
     $inventory = Join-Path $coreFiles 'ci\plugin-sdk-transport\overlay-source.sha256'
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $archiveHash) { throw 'Overlay archive hash mismatch' }
