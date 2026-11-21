@@ -337,6 +337,21 @@ sides must fence admissions through policy transitions and reconstruct volatile
 phone state before reopening.
 This wire implements none of those guarantees; production remains gated.
 
+#### Experimental migration broker retirement
+
+`brokerretirement.v1` is an optional, independently negotiated host control for
+retiring a migration-only preactivation binding. Authenticate the actual
+caller, signer and live session; close admission and revoke the registration
+before waiting for all admitted host migration and policy operations, deferred
+effects and policy observer work to finish. Serialize retirement with
+registration and promotion, reject stale calls, and do not hold transport locks
+across the bounded drain. `RETIRED` attests only this host-side drain, not
+already-sent replies or callbacks, plugin-side work or native shutdown. The
+plugin must separately fence and drain its own calls and callbacks. An absent
+control, non-`RETIRED` response, timeout, lost reply or death proves nothing;
+retrying is not a promised recovery mechanism. The SDK implements none of
+these guarantees.
+
 #### Experimental bounded CoT stream
 
 `cotstream.v1` is an optional independently negotiated wire schema on the same

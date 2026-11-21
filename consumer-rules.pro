@@ -28,3 +28,4 @@
 -keep class com.weartak.plugin.sdk.cutover.v1.** { *; }
 -keep class com.weartak.plugin.sdk.pdlsnapshot.v1.** { *; }
 -keep class com.weartak.plugin.sdk.enablepolicy.v1.** { *; }
+-keep class com.weartak.plugin.sdk.brokerretirement.v1.** { *; }
