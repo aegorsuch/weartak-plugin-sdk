@@ -126,5 +126,5 @@ try {
     Write-Output "Combined SDK Windows SHA-256: $hash"
     Write-Output "SDK commit=$sdkCommit tree=$sdkTree core commit=$coreCommit tree=$coreTree overlay=$inventoryHash"
 } finally {
-    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+    if (Test-Path -LiteralPath $work) { [IO.Directory]::Delete("\\?\$work", $true) }
 }
