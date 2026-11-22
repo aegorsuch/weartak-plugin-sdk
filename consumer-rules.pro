@@ -19,3 +19,13 @@
 }
 -keep class com.weartak.plugin.sdk.ditto.v1.** { *; }
 -keep class com.weartak.plugin.sdk.community.v1.** { *; }
+-keep class com.weartak.plugin.sdk.dittostartup.v1.** { *; }
+-keep class com.weartak.plugin.sdk.point.v1.** { *; }
+-keep class com.weartak.plugin.sdk.pdltransfer.v1.** { *; }
+-keep class com.weartak.plugin.sdk.activation.v1.** { *; }
+-keep class com.weartak.plugin.sdk.pointcutover.v1.** { *; }
+-keep class com.weartak.plugin.sdk.cotstream.v1.** { *; }
+-keep class com.weartak.plugin.sdk.cutover.v1.** { *; }
+-keep class com.weartak.plugin.sdk.pdlsnapshot.v1.** { *; }
+-keep class com.weartak.plugin.sdk.enablepolicy.v1.** { *; }
+-keep class com.weartak.plugin.sdk.brokerretirement.v1.** { *; }
