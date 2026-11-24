@@ -67,6 +67,7 @@ The generated AARs are in `build/outputs/aar/`. The WearTAK plugin template cons
 - Optional v1 PKCS#12 staging capability on the v3 host control; versioned independently.
 - Optional v1 typed server package capability (receive + host-owned export) on the v3 host control.
 - Optional extensions negotiated through `PluginInitParcel.hostExtras`: MOPP/PPE control v1 and plugin route status v1.
+- Optional host-owned raw PPG stream v1, independently negotiated through `hostExtras`.
 - Optional plugin-owned Ditto runtime endpoint v1, independently versioned with host-neutral ownership.
 
 The v3 initializer is appended to the base AIDL surface so existing v1/v2 Binder transaction IDs remain unchanged. PCM subscriptions are idempotent, carry the original host chunk sequence and timestamps, and use the fixed WearTAK capture format advertised by `HostCapabilitiesV3Parcel`.
@@ -74,6 +75,63 @@ The v3 initializer is appended to the base AIDL surface so existing v1/v2 Binder
 The v3 sources match upstream `WEARTAK-261` commit
 `8f08374b69ed0dd0cfbffc22487a2e016a9abf72`. Consumers requiring v3 must not use
 older SDK main-branch artifacts that omit this API.
+
+### Optional raw PPG stream v1
+
+`ppg.v1` is an additive contract; the SDK implements neither endpoint. A host
+offers `PpgContractV1.EXTRA_VERSION` (int, exactly `VERSION`) and
+`EXTRA_CONTROL` (`IPpgHostV1` Binder) in the existing initialization bundle.
+Missing or unsupported versions or a missing control mean unavailable; do not
+open a sensor directly as fallback. No existing parcel or Binder transaction
+changes. Older hosts and plugins remain compatible.
+
+The plugin calls `subscribe(subscriptionId, callback)` and
+`unsubscribe(subscriptionId)` off the UI thread. IDs are nonempty,
+case-sensitive ASCII `[A-Za-z0-9._-]`, at most `MAX_SUBSCRIPTION_ID_CHARS`,
+and never reused during a connection. One subscription per authenticated
+connection; duplicate subscribe with the same ID and callback is idempotent.
+A different callback or ID while active returns `BUSY`. Unsubscribe of the
+same ID is idempotent; an unknown ID returns `INVALID_REQUEST`. `OK` means
+accepted, not that a sensor is sampling. Any other or unknown code is not
+success. A callback may arrive before `subscribe` returns; install the ID and
+callback before calling. The host retains retired IDs for the connection and
+must impose a finite limit, returning `BUSY` when it cannot retain another.
+A Binder failure leaves the operation's outcome unknown: fence the
+connection and reconcile with the host rather than assume success or retry on
+a new connection. Callbacks carry the ID so the plugin can discard late events.
+
+The host authenticates the actual Binder caller, package, current signer and
+connection on each call, binds the control to that connection, links callback
+death, and revokes and stops its subscription on callback death, disconnect or
+plugin disable. An ID or Binder alone is not authorization. The host owns the
+sensor and all arbitration: starting waits for an active measurement cycle,
+requested or active CRM suppresses new scheduled SpO2 cycles, and stop releases
+the on-demand tracker without interrupting unrelated work. The plugin never
+owns or operates the tracker. Disconnect and unsubscribe fence future delivery;
+already queued callbacks may still arrive and must be ignored by the plugin.
+Implementations must serialize state and batch delivery per subscription, send
+an initial state before samples, and bound their queues. Callbacks are
+synchronous: dispatch on a bounded worker, never under an ownership lock or
+on the sensor thread. The receiver must return promptly and bound its own
+queue. On overload, callback failure or loss, stop the stream and report an
+error when possible; a failed callback cannot guarantee error delivery.
+
+Samsung `PPG_ON_DEMAND` green samples use the existing core value converted from
+integer to float, nominally 100 Hz. `PpgSampleV1` preserves each core emission,
+including nullable raw values, source availability, worn flag, reason, callback
+processing `SystemClock.uptimeMillis()` and wall-clock emission time in epoch
+milliseconds. Neither time is a sensor acquisition timestamp. Preserve order
+and emit each sensor datapoint once; do not forward the existing Core double
+publication, interpolate or manufacture measurements. Distinct datapoints with
+equal values or timestamps are not duplicates. Batch `sequence` starts at zero
+and increases by one per subscription; a gap or out-of-order batch means the
+plugin must stop processing and treat the stream as failed. Batches contain 1
+through `MAX_SAMPLES_PER_BATCH` entries. Reasons are nullable and bounded by
+`MAX_REASON_CHARS`; reject oversized values rather than truncate. `PpgStateV1`
+reports IDLE, STARTING, SAMPLING, STOPPING, NOT_WORN, UNAVAILABLE or ERROR,
+source and tri-state worn status. Unknown state, source or worn values must not
+be treated as sampling or worn. Unavailable, not-worn and tracker errors must
+be reported; no raw biometric data or reasons should be logged.
 
 ### Optional Ditto runtime v1
 
