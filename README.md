@@ -494,6 +494,36 @@ the lease ends, and release lease-scoped resources. Already queued callbacks may
 arrive after removal or revocation; recipients must verify the current lease.
 Do not invoke callbacks while holding ownership locks.
 
+### Draft Ditto drain v1
+
+`com.weartak.plugin.sdk.dittodrain.v1.IDittoDrainV1` is a separate, draft
+plugin-owned drain contract, independent of lifecycle and chat versions. Its
+explicit service identifiers are draft only; binding permission and
+implementation are not provided. Its dedicated permission requires verified
+host-signer eligibility before activation. It binds a random operation ID
+to the authenticated connection and live session/generation, and requires a
+durable host fence before IPC. `DRAINED` is a plugin assertion, not proof by
+the SDK. Lost replies, death, unsupported endpoints, and lost operation records
+retain the uncertainty fence. No cross-restart recovery is defined; a new
+session or generation cannot clear an old fence. See the contract for the
+required admission, drain, authentication, and restart invariants.
+Both host and plugin drain barriers must complete before replacement; the
+plugin's `DRAINED` does not prove host callback or effect completion. A host
+without the actual exclusive ownership lease cannot use this draft.
+
+### Draft Ditto lifetime v1
+
+`com.weartak.plugin.sdk.dittolifetime.v1` defines a separate, optional
+incarnation broker and host witness. Before reserve-only V1 acquisition, the
+host must authenticate and independently qualify the implementation and
+persist its unresolved fence. The dedicated runtime registers a lifetime
+Binder against the exact lease and host-issued incarnation before native open.
+Version and grant claims alone prove neither process confinement nor native
+quiescence. After observer loss or uncertain effects, no cross-restart recovery
+is defined; keep the fence closed. The SDK supplies wire definitions, not the
+service, permission, persistent fences, or runtime implementation. See
+`DittoLifetimeContractV1` for the ordering and independent drain requirements.
+
 ### Optional PKCS#12 staging v1
 
 `IWearTakPluginHostControlV3.getPkcs12ImportCapability()` advertises key
