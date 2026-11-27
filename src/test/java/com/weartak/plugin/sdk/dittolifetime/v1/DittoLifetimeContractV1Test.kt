@@ -52,7 +52,7 @@ class DittoLifetimeContractV1Test {
         }
         val witnessProxy = IDittoHostWitnessV1.Stub.asInterface(remote(witness, flags))
         val service = object : IDittoIncarnationV1.Stub() {
-            override fun getInterfaceVersion(): Int = DittoLifetimeContractV1.VERSION
+            override fun getVersion(): Int = DittoLifetimeContractV1.VERSION
 
             override fun prepare(actual: IBinder, generation: Long, incarnationId: String, host: IDittoHostWitnessV1): Int {
                 assertSame(session, actual)
@@ -63,7 +63,7 @@ class DittoLifetimeContractV1Test {
             }
         }
         val proxy = IDittoIncarnationV1.Stub.asInterface(remote(service, flags))
-        assertEquals(DittoLifetimeContractV1.VERSION, proxy.getInterfaceVersion())
+        assertEquals(DittoLifetimeContractV1.VERSION, proxy.getVersion())
         assertEquals(DittoLifetimeContractV1.PENDING, proxy.prepare(session, 7L, id, witnessProxy))
         assertEquals(DittoLifetimeContractV1.GRANTED, witnessProxy.register(session, 7L, id, lifetime))
         assertEquals(DittoLifetimeContractV1.UNCERTAIN, witnessProxy.getGrantStatus(session, 7L, id, lifetime))
@@ -86,7 +86,7 @@ class DittoLifetimeContractV1Test {
         assertTransactions(IDittoDiscoveryV1.Stub::class.java, listOf("getStatus", "getOwnership"))
         assertTransactions(IDittoOwnershipV1.Stub::class.java, listOf("acquire", "release"))
         assertTransactions(ICommunityIdentityControlV1.Stub::class.java, listOf("getVersion", "readCommunityIdentity"))
-        assertTransactions(IDittoIncarnationV1.Stub::class.java, listOf("getInterfaceVersion", "prepare"))
+        assertTransactions(IDittoIncarnationV1.Stub::class.java, listOf("getVersion", "prepare"))
         assertTransactions(IDittoHostWitnessV1.Stub::class.java, listOf("register", "getGrantStatus"))
         assertEquals("com.weartak.plugin.ditto.community.version", CommunityIdentityContract.EXTRA_VERSION)
         assertEquals("com.weartak.plugin.ditto.community.v1", CommunityIdentityContract.EXTRA_CONTROL)
