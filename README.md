@@ -155,13 +155,17 @@ No database, query, credentials, or identity provisioning API is exposed here.
 the runtime API or one-time migration controls. This SDK supplies only the wire
 contract; it does not implement or advertise the service. When implemented, the
 plugin advertises `DittoPdlContractV1.STATUS_EXTRA_VERSION` in
-`PluginStatusParcel.extras` as an `Int` equal to `1`. This is a discovery hint,
-not proof that the service is available or trusted. An absent, incorrectly
-typed, or unknown version is unavailable. The host verifies the exact component,
-action, package, current signer, and declared binding permission, binds the
-service, opens a session, and requires `getVersion(session) == 1`. An unbound,
-dead, missing, or untrusted service is unavailable. The service may be available
-when Ditto is disabled; it must not enable Ditto to apply a configuration.
+`PluginStatusParcel.extras` as an `Int` equal to `1`. This optional discovery
+hint is not proof that the service is available or trusted. If the extra is
+absent, the host may instead probe the service directly; an incorrectly typed
+or unknown advertised version fails closed. The host verifies the exact
+component, action, package, current signer, and declared binding permission,
+binds the service, opens a session, and requires `getVersion(session) == 1`.
+An unbound, dead, missing, or untrusted service is unavailable. The service may
+be available when Ditto is disabled; it must not enable Ditto to apply a
+configuration. Discovery and binding do not prove the runtime is stopped: if
+the controller is absent or unbound, the service must fail closed unless
+process-wide ownership proves that no engine is running or uncertain.
 
 The service uses its dedicated signature-level binding permission. The host
 requests that permission; the plugin independently authenticates the actual
