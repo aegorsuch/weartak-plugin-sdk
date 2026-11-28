@@ -69,6 +69,7 @@ The generated AARs are in `build/outputs/aar/`. The WearTAK plugin template cons
 - Optional extensions negotiated through `PluginInitParcel.hostExtras`: MOPP/PPE control v1 and plugin route status v1.
 - Optional host-owned raw PPG stream v1, independently negotiated through `hostExtras`.
 - Optional plugin-owned Ditto runtime endpoint v1, independently versioned with host-neutral ownership.
+- Optional plugin-owned custom Ditto PDL provisioning control v1, independently versioned.
 
 The v3 initializer is appended to the base AIDL surface so existing v1/v2 Binder transaction IDs remain unchanged. PCM subscriptions are idempotent, carry the original host chunk sequence and timestamps, and use the fixed WearTAK capture format advertised by `HostCapabilitiesV3Parcel`.
 
@@ -147,6 +148,69 @@ and signer against the authorized host on every call. The legacy Tracker-only
 discovery endpoint remains separate but must share the same exclusive owner.
 Absence or an unsupported version means unavailable, not readiness.
 No database, query, credentials, or identity provisioning API is exposed here.
+
+#### Optional custom PDL provisioning v1
+
+`dittopdl.v1.IDittoPdlControlV1` is a separate plugin-owned service, not part of
+the runtime API or one-time migration controls. This SDK supplies only the wire
+contract; it does not implement or advertise the service. When implemented, the
+plugin advertises `DittoPdlContractV1.STATUS_EXTRA_VERSION` in
+`PluginStatusParcel.extras` as an `Int` equal to `1`. This is a discovery hint,
+not proof that the service is available or trusted. An absent, incorrectly
+typed, or unknown version is unavailable. The host verifies the exact component,
+action, package, current signer, and declared binding permission, binds the
+service, opens a session, and requires `getVersion(session) == 1`. An unbound,
+dead, missing, or untrusted service is unavailable. The service may be available
+when Ditto is disabled; it must not enable Ditto to apply a configuration.
+
+The service uses its dedicated signature-level binding permission. The host
+requests that permission; the plugin independently authenticates the actual
+calling UID, host package and current signer on every call. For different
+signers, Android 31+ known-signer configuration must explicitly identify the
+authorized host certificate and be verified on device. Android 30 lacks that
+mechanism; do not weaken the permission when signer eligibility cannot be
+established. Verify permission grants, signer rotation, and installation order.
+Binder possession, a status extra, or an operation ID is never authorization.
+
+The host creates a fresh session Binder and calls `openSession`; the plugin
+links it to death and binds it to the authenticated caller and live connection.
+Every call rechecks the caller, session and connection. `getVersion` returns
+`1` only for an authorized live session, otherwise `0`. `closeSession`, death
+or connection replacement fences admission and effects. A replacement session
+must not proceed while earlier admitted effects may still run; uncertain cleanup
+is not proof of drain. `closeSession` must not silently cancel pending work.
+
+`applyCustomPdl` admits one bounded operation at a time; it does not select
+Community, reuse an inactive custom identity, or change enabled policy.
+`ACCEPTED_PENDING` is admission only. The host generates a fresh unpredictable
+operation ID, at most 128 strict UTF-8 bytes and without control characters.
+The plugin reserves each ID once per session and rejects every duplicate with
+`OPERATION_CONFLICT`, without dispatching it again or retaining credentials or
+fingerprints for deduplication. Reconcile only through `getApplyStatus`.
+Validate the encoded identity's nonempty size (at most 16,384 UTF-16 units)
+and actual Ditto format and license before mutation; never truncate, log or
+return identity data, fingerprints or secret-bearing diagnostics.
+
+Status is correlated to the exact operation and contains no secret. `PENDING`
+is not completion. `APPLIED` asserts that the exact identity and custom
+selection were durably persisted and read back and that identity is confirmed
+active in the current startup generation for the live session; it does not
+assert peer connectivity. `SAVED_PENDING_ACTIVATION` means saved and read back
+but not yet activated, including while disabled. `FAILED_SAVED` means saved
+and read back but activation failed. `REJECTED` means no mutation occurred.
+`UNCERTAIN` means commit, cleanup or startup outcome cannot be established;
+it must not release a fence while effects might remain. `UNKNOWN` means no
+reliable matching record, not proof of failure or permission to retry. Unknown
+codes, lost replies, timeouts, dead Binder and process death are also uncertain.
+Operation records are session-bound and may expire; neither a new session nor
+status loss proves an old operation had no effect. If a previously confirmed
+active identity is superseded or its current activation cannot be confirmed,
+do not continue reporting it as `APPLIED`.
+
+Implementations serialize local and managed writers, policy checks, persistence
+and runtime transitions; they fence and drain affected work and must not restart
+an engine when prior teardown is uncertain. Real cross-process authentication,
+grants, persistence, lifecycle and recovery require verification before use.
 
 The public SDK includes the unchanged `com.weartak.plugin.sdk.ditto.v1`
 discovery and ownership wire types. `quiesceBundledEngine()` may return true
