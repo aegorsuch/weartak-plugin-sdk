@@ -20,6 +20,7 @@
 -keep class com.weartak.plugin.sdk.ditto.v1.** { *; }
 -keep class com.weartak.plugin.sdk.community.v1.** { *; }
 -keep class com.weartak.plugin.sdk.dittostartup.v1.** { *; }
+-keep class com.weartak.plugin.sdk.dittopdl.v1.** { *; }
 -keep class com.weartak.plugin.sdk.dittodrain.v1.** { *; }
 -keep class com.weartak.plugin.sdk.dittolifetime.v1.** { *; }
 -keep class com.weartak.plugin.sdk.point.v1.** { *; }
