@@ -95,7 +95,7 @@ class DittoRuntimeContractTest {
     }
 
     @Test
-    fun legacyTransactionNumbersRemainStableAndNewEndpointIsSeparate() {
+    fun legacyTransactionNumbersRemainStableAndPliMethodIsAppended() {
         val legacyMethods = listOf(
             "getPluginInfo", "getCapabilities", "getApiVersion", "getStatus",
             "initializePlugin", "initializePluginV2", "startPlugin", "stopPlugin", "shutdownPlugin",
@@ -108,6 +108,9 @@ class DittoRuntimeContractTest {
             field.isAccessible = true
             assertEquals(IBinder.FIRST_CALL_TRANSACTION + index, field.getInt(null))
         }
+        val pliMethod = IWearTakPlugin.Stub::class.java.getDeclaredField("TRANSACTION_buildPliDetails")
+        pliMethod.isAccessible = true
+        assertEquals(IBinder.FIRST_CALL_TRANSACTION + legacyMethods.size, pliMethod.getInt(null))
         assertNotEquals(IWearTakPlugin.Stub.DESCRIPTOR, IDittoRuntimeV1.Stub.DESCRIPTOR)
         assertNull(IDittoRuntimeV1.Stub.asInterface(null))
         val oldEndpoint = Binder().apply { attachInterface(null, IWearTakPlugin.Stub.DESCRIPTOR) }

@@ -67,6 +67,7 @@ The generated AARs are in `build/outputs/aar/`. The WearTAK plugin template cons
 - Optional v1 PKCS#12 staging capability on the v3 host control; versioned independently.
 - Optional v1 typed server package capability (receive + host-owned export) on the v3 host control.
 - Optional extensions negotiated through `PluginInitParcel.hostExtras`: MOPP/PPE control v1 and plugin route status v1.
+- Optional host-owned LACE control v1, independently negotiated through `hostExtras`.
 - Optional host-owned raw PPG stream v1, independently negotiated through `hostExtras`.
 - Optional plugin-owned Ditto runtime endpoint v1, independently versioned with host-neutral ownership.
 - Optional plugin-owned custom Ditto PDL provisioning control v1, independently versioned.
@@ -673,6 +674,57 @@ Nearby Connections UKEY2-encrypted connection plus mutual code confirmation and
 receiver acceptance, with memory-only handling. Never log, persist, or display
 secret values.
 
+### Optional PLI detail provider v1
+
+The host may advertise this independently versioned extension in
+`PluginInitParcel.hostExtras` with `com.weartak.plugin.pli.version` (Int `1`).
+`PliDetailContractV1.hostSupportsPliDetails(hostExtras)` checks that exact
+version. The host calls the appended `IWearTakPlugin.buildPliDetails(Bundle
+snapshot)` directly on the already-bound plugin service; no callback Binder is
+registered or forwarded. The method is appended after `initializePluginV3`,
+preserving all existing AIDL transaction IDs. It is wire-compatible with old
+hosts/plugins that do not call/implement the new transaction, but adding it to
+the AIDL makes existing `IWearTakPlugin.Stub` implementations source-incompatible
+until they implement it when rebuilt. Rebuilt plugin integrations must implement
+the method. The host must handle an unsupported transaction from an older plugin
+by continuing ordinary PLI processing without retrying the PLI request.
+
+The request snapshot Bundle has these keys:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `requestId` | String | Request identifier |
+| `eventTimeMillis` | Long | PLI event time, Unix epoch milliseconds |
+| `deviceUid` | String | Device CoT UID |
+| `callsign` | String | Device callsign |
+| `physioSampleTimeMillis` | Long | Host physio snapshot capture time, Unix epoch milliseconds; not individual vital acquisition time |
+| `activeManualEmergency` | Boolean | Whether manual emergency is active |
+| `heartRateBpm` | Int | Optional; absent if unavailable |
+| `skinTemperatureF` | Float | Optional; Fahrenheit, absent if unavailable |
+| `ageYears` | Int | Optional; absent if unavailable |
+| `weightKg` | Int | Optional; absent if unavailable |
+| `managedHailEnabled` | Boolean | Optional host-managed override; absent when policy is released |
+
+`PliSnapshotV1.fromBundle` checks presence and types; it does not establish
+freshness or clinical validity. Combat ID belongs to the plugin, not this
+snapshot. A true `managedHailEnabled` overrides the plugin's local toggle; the
+host skips the provider when managed policy is false. When the key is absent,
+the plugin preserves its local standalone choice. The result Bundle has `status` (Int): `OK=0`, `DISABLED=1`,
+`UNLICENSED=2`, or `ERROR=3`. Only `OK` carries `details`, an
+`ArrayList<Bundle>`; each detail contains `tag` (String), `attributes`
+(Bundle with String values only), and optional `text` (String).
+`PliDetailV1` and `PliDetailContractV1.providerResult` construct this shape.
+These are structured values, never XML; the host must validate allowed and
+reserved tags, names, attributes and XML scalars, then escape values itself.
+The host may reject invalid or oversized responses and discard late results.
+Providers must not send credentials, license keys, or other secrets in details.
+Neither this extension nor these helpers define credential migration.
+
+Include the generated `com.weartak.plugin.sdk.pli.v1` classes once per APK from
+the public SDK; do not duplicate them in a host-services artifact. Plugin and
+host must use compatible pinned SDK revisions. These APIs alone do not add host
+support or guarantee an optional plugin is installed or enabled.
+
 ### Hosted main UI actions
 
 Plugins advertise `PluginCapabilitiesParcel.hostedMainUi` and return cards from
@@ -921,6 +973,67 @@ Before enabling a publisher, an authorized maintainer must:
 Until these prerequisites are established, there is no release job, GitHub
 write operation, or downloadable SDK release endpoint. Consumers must continue
 using the pinned-source build procedure above.
+
+### Optional LACE control v1
+
+`com.weartak.plugin.sdk.lace.aidl.ILaceControlV1` is an additive synchronous,
+host-implemented extension, not an implementation in the SDK. A host advertises
+Boolean `true` under `LaceContract.EXTRA_CAPABILITY` (`laceV1`) and its Binder
+under `EXTRA_CONTROL` (`laceControlV1`) in `PluginInitParcel.hostExtras`. Both
+are required; missing capability, incompatible replies and Binder failures are
+unavailable, never successful defaults. Calls must run off the UI thread.
+
+The host authenticates the actual Binder UID, package, current signer and active
+compatible connection on every call, including reads; Binder possession is not
+authorization. Revocation ends access. The host owns persistence and outbound
+self-marker CoT remarks; the plugin owns its editing UI. No chat fallback.
+
+| Call | Meaning |
+| --- | --- |
+| `read()` | Return the authoritative snapshot. |
+| `save(expectedRevision, mutationId, report)` | Persist the full report and host-assigned timestamp, and activate it. |
+| `reset(expectedRevision, mutationId)` | Clear report and timestamp and deactivate it. |
+| `setActive(expectedRevision, mutationId, active)` | Change reporting preference without changing saved report or timestamp; activation requires a saved report. |
+
+`LaceReportParcel` carries `liquid`, `ammo`, `casualty`, `equipment` statuses
+(`GREEN`, `YELLOW`, `RED`, `BLACK`); `urgentWia`, `priorityWia`, `routineWia`,
+`kia` counts (0..99); and nullable `liquidNeeds`, `ammoDetails`,
+`equipmentNotes`. Each note is at most 512 UTF-16 code units, with well-formed
+Unicode, no ISO controls or U+FFFE/U+FFFF. Punctuation is allowed and the host
+must escape text for XML. Null and empty notes both mean no note downstream.
+`LaceContract.isValidReport`, `isValidNote` and `isValidMutationId` provide
+shared input validation; the host must validate independently at its boundary.
+
+`LaceStateParcel` has a nonnegative durable `revision`, nullable `report` and
+`savedAtEpochMillis`, retained `active`, host-computed `contributing`, and
+nullable `lastMutationId`. Contributing requires an active saved report and an
+installed, enabled, verified compatible plugin; transient Binder reconnection
+alone does not suppress reporting. Plugin disable or removal suppresses
+reporting without deleting saved data.
+
+`LaceResultParcel(accepted, code, state)` codes are `OK=0`,
+`REVISION_CONFLICT=1`, `INVALID_REQUEST=2`, `UNAUTHORIZED=3`,
+`INACTIVE_SESSION=4`, and `PERSISTENCE_FAILED=5`. Success requires `accepted`,
+`OK`, and a nonnull authoritative snapshot; failure requires `accepted=false`.
+Conflict may include current state; authorization failures must not disclose it.
+Unknown codes or contradictory result shapes are protocol errors.
+
+Writes require a nonnegative expected revision and a mutation ID of 1..128
+ASCII characters from `[A-Za-z0-9._-]`. The host serializes all writes, compares
+revision and durably persists report, timestamp, active state, revision and
+mutation identity together before acknowledging. Increment revision for each
+new successful mutation, never wrap it. Storage failure must not emit or
+acknowledge uncommitted state. An identical retry of the last successful
+mutation, including operation, expected revision and payload, is recognized
+before CAS without repeating effects; reuse of that ID for another request is
+invalid. A stale revision conflicts. A lost reply is uncertain: read and
+reconcile `lastMutationId`; do not blindly replay after disconnect or conflict.
+Refresh and require a new explicit action with a fresh ID. Host integration must
+verify authentication, durability, idempotency, XML escaping and reporting.
+
+This repository has no downloadable SDK AAR release endpoint. Both host and
+plugin consumers must use the existing pinned canonical source-build process
+for matching debug and release variants; do not silently use older AARs.
 
 ### Optional MOPP/PPE control v1
 
