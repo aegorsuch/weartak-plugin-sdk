@@ -674,6 +674,47 @@ Nearby Connections UKEY2-encrypted connection plus mutual code confirmation and
 receiver acceptance, with memory-only handling. Never log, persist, or display
 secret values.
 
+### Optional HAIL authorization coordination v1
+
+`hailauth.v1` is an additive, same-binding side-Binder contract. Hosts advertise
+`EXTRA_VERSION`, a fresh unpredictable 16-byte `EXTRA_NONCE`, and the host
+control Binder in `PluginInitParcel.hostExtras`; plugins return the same version
+and nonce and their control Binder in `PluginStatusParcel.extras`. The nonce is
+freshness metadata, not a credential. Both sides authenticate actual Binder UID,
+package, current signer and live binding on every call; reject absent, malformed
+or unsupported peers. Never put telemetry or identity data in this contract.
+
+Each new binding starts fenced, with positive plugin generation and core
+generation zero / core policy unavailable. The first authenticated core notice
+must carry a fresh positive generation and unavailable policy; a later notice
+supplies the actual policy. Generations never wrap or get reused within a
+binding. Equal-generation equal-policy notices are idempotent and do not echo
+invalidation; stale or conflicting notices are rejected. Exhaustion, death,
+failure and ambiguous results fail closed.
+
+On plugin-side change the plugin fences and increments its generation before
+dispatching synchronous `IHailAuthHostV1.invalidate` on a separate worker,
+outside locks. Host validates the caller and fences before returning `OK`.
+This confirms only host admission fencing, not completed work. On a core change,
+host fences and increments its generation before `reportCorePolicy`; plugin
+fences before returning. A timeout or lost response never proves either fence or
+drain; late replies must be checked against nonce, generations and current Binder.
+No locks may be held across IPC.
+
+Host calls `ackHostDrain` only after all older affected host workers and queued
+output, including final irreversible sink handoffs, actually complete or are
+fenced. `readBarrier` reports `DRAINED` only for the current tuple after that
+ACK and completion of all older affected plugin workers. Stale ACKs never clear
+a newer barrier; cancellation or timeout alone is not completion. Barrier status
+does not authorize collection or imply remote delivery. Completed bilateral
+drain is the revocation boundary: bytes already handed off cannot be recalled.
+Host must recheck policy, binding and tuple at PLI admission and final sinks.
+PLI snapshot extras carry the nonce and both generation keys; preserve the
+existing PLI request ID. Validate the tuple again on return. The SDK supplies
+metadata and shape checks, not authentication, policy enforcement or draining.
+Existing PLI ABI and legacy bridge remain unchanged; unsupported peers must
+not use this contract as a fallback authorization.
+
 ### Optional PLI detail provider v1
 
 The host may advertise this independently versioned extension in
