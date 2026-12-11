@@ -67,12 +67,531 @@ The generated AARs are in `build/outputs/aar/`. The WearTAK plugin template cons
 - Optional v1 PKCS#12 staging capability on the v3 host control; versioned independently.
 - Optional v1 typed server package capability (receive + host-owned export) on the v3 host control.
 - Optional extensions negotiated through `PluginInitParcel.hostExtras`: MOPP/PPE control v1 and plugin route status v1.
+- Optional host-owned LACE control v1, independently negotiated through `hostExtras`.
+- Optional host-owned raw PPG stream v1, independently negotiated through `hostExtras`.
+- Optional plugin-owned Ditto runtime endpoint v1, independently versioned with host-neutral ownership.
+- Optional plugin-owned custom Ditto PDL provisioning control v1, independently versioned.
 
 The v3 initializer is appended to the base AIDL surface so existing v1/v2 Binder transaction IDs remain unchanged. PCM subscriptions are idempotent, carry the original host chunk sequence and timestamps, and use the fixed WearTAK capture format advertised by `HostCapabilitiesV3Parcel`.
 
 The v3 sources match upstream `WEARTAK-261` commit
 `8f08374b69ed0dd0cfbffc22487a2e016a9abf72`. Consumers requiring v3 must not use
 older SDK main-branch artifacts that omit this API.
+
+### Optional raw PPG stream v1
+
+`ppg.v1` is an additive contract; the SDK implements neither endpoint. A host
+offers `PpgContractV1.EXTRA_VERSION` (int, exactly `VERSION`) and
+`EXTRA_CONTROL` (`IPpgHostV1` Binder) in the existing initialization bundle.
+Missing or unsupported versions or a missing control mean unavailable; do not
+open a sensor directly as fallback. No existing parcel or Binder transaction
+changes. Older hosts and plugins remain compatible.
+
+The plugin calls `subscribe(subscriptionId, callback)` and
+`unsubscribe(subscriptionId)` off the UI thread. IDs are nonempty,
+case-sensitive ASCII `[A-Za-z0-9._-]`, at most `MAX_SUBSCRIPTION_ID_CHARS`,
+and never reused during a connection. One subscription per authenticated
+connection; duplicate subscribe with the same ID and callback is idempotent.
+A different callback or ID while active returns `BUSY`. Unsubscribe of the
+same ID is idempotent; an unknown ID returns `INVALID_REQUEST`. `OK` means
+accepted, not that a sensor is sampling. Any other or unknown code is not
+success. A callback may arrive before `subscribe` returns; install the ID and
+callback before calling. The host retains retired IDs for the connection and
+must impose a finite limit, returning `BUSY` when it cannot retain another.
+A Binder failure leaves the operation's outcome unknown: fence the
+connection and reconcile with the host rather than assume success or retry on
+a new connection. Callbacks carry the ID so the plugin can discard late events.
+
+The host authenticates the actual Binder caller, package, current signer and
+connection on each call, binds the control to that connection, links callback
+death, and revokes and stops its subscription on callback death, disconnect or
+plugin disable. An ID or Binder alone is not authorization. The host owns the
+sensor and all arbitration: starting waits for an active measurement cycle,
+requested or active CRM suppresses new scheduled SpO2 cycles, and stop releases
+the on-demand tracker without interrupting unrelated work. The plugin never
+owns or operates the tracker. Disconnect and unsubscribe fence future delivery;
+already queued callbacks may still arrive and must be ignored by the plugin.
+Implementations must serialize state and batch delivery per subscription, send
+an initial state before samples, and bound their queues. Callbacks are
+synchronous: dispatch on a bounded worker, never under an ownership lock or
+on the sensor thread. The receiver must return promptly and bound its own
+queue. On overload, callback failure or loss, stop the stream and report an
+error when possible; a failed callback cannot guarantee error delivery.
+
+Samsung `PPG_ON_DEMAND` green samples use the existing core value converted from
+integer to float, nominally 100 Hz. `PpgSampleV1` preserves each core emission,
+including nullable raw values, source availability, worn flag, reason, callback
+processing `SystemClock.uptimeMillis()` and wall-clock emission time in epoch
+milliseconds. Neither time is a sensor acquisition timestamp. Preserve order
+and emit each sensor datapoint once; do not forward the existing Core double
+publication, interpolate or manufacture measurements. Distinct datapoints with
+equal values or timestamps are not duplicates. Batch `sequence` starts at zero
+and increases by one per subscription; a gap or out-of-order batch means the
+plugin must stop processing and treat the stream as failed. Batches contain 1
+through `MAX_SAMPLES_PER_BATCH` entries. Reasons are nullable and bounded by
+`MAX_REASON_CHARS`; reject oversized values rather than truncate. `PpgStateV1`
+reports IDLE, STARTING, SAMPLING, STOPPING, NOT_WORN, UNAVAILABLE or ERROR,
+source and tri-state worn status. Unknown state, source or worn values must not
+be treated as sampling or worn. Unavailable, not-worn and tracker errors must
+be reported; no raw biometric data or reasons should be logged.
+
+### Optional Ditto runtime v1
+
+`com.weartak.plugin.sdk.dittoruntime.aidl.IDittoRuntimeV1` is a separate
+plugin-owned Binder interface; it does not extend the plugin lifecycle or define
+ownership protocol types. Both hosts bind the explicit host-neutral runtime
+component and action in `DittoRuntimeContract`, then acquire its exclusive
+lease through `acquire(session, hostControl)`; `release(session, generation)`
+ends it. The runtime service uses the contract's signature-level binding
+permission. Hosts must verify the plugin
+package and signer before binding; the plugin must verify calling UID, package
+and signer against the authorized host on every call. The legacy Tracker-only
+discovery endpoint remains separate but must share the same exclusive owner.
+Absence or an unsupported version means unavailable, not readiness.
+No database, query, credentials, or identity provisioning API is exposed here.
+
+#### Optional custom PDL provisioning v1
+
+`dittopdl.v1.IDittoPdlControlV1` is a separate plugin-owned service, not part of
+the runtime API or one-time migration controls. This SDK supplies only the wire
+contract; it does not implement or advertise the service. When implemented, the
+plugin advertises `DittoPdlContractV1.STATUS_EXTRA_VERSION` in
+`PluginStatusParcel.extras` as an `Int` equal to `1`. This optional discovery
+hint is not proof that the service is available or trusted. If the extra is
+absent, the host may instead probe the service directly; an incorrectly typed
+or unknown advertised version fails closed. The host verifies the exact
+component, action, package, current signer, and declared binding permission,
+binds the service, opens a session, and requires `getVersion(session) == 1`.
+An unbound, dead, missing, or untrusted service is unavailable. The service may
+be available when Ditto is disabled; it must not enable Ditto to apply a
+configuration. Discovery and binding do not prove the runtime is stopped: if
+the controller is absent or unbound, the service must fail closed unless
+process-wide ownership proves that no engine is running or uncertain.
+
+The service uses its dedicated signature-level binding permission. The host
+requests that permission; the plugin independently authenticates the actual
+calling UID, host package and current signer on every call. For different
+signers, Android 31+ known-signer configuration must explicitly identify the
+authorized host certificate and be verified on device. Android 30 lacks that
+mechanism; do not weaken the permission when signer eligibility cannot be
+established. Verify permission grants, signer rotation, and installation order.
+Binder possession, a status extra, or an operation ID is never authorization.
+
+The host creates a fresh session Binder and calls `openSession`; the plugin
+links it to death and binds it to the authenticated caller and live connection.
+Every call rechecks the caller, session and connection. `getVersion` returns
+`1` only for an authorized live session, otherwise `0`. `closeSession`, death
+or connection replacement fences admission and effects. A replacement session
+must not proceed while earlier admitted effects may still run; uncertain cleanup
+is not proof of drain. `closeSession` must not silently cancel pending work.
+
+`applyCustomPdl` admits one bounded operation at a time; it does not select
+Community, reuse an inactive custom identity, or change enabled policy.
+`ACCEPTED_PENDING` is admission only. The host generates a fresh unpredictable
+operation ID, at most 128 strict UTF-8 bytes and without control characters.
+The plugin reserves each ID once per session and rejects every duplicate with
+`OPERATION_CONFLICT`, without dispatching it again or retaining credentials or
+fingerprints for deduplication. Reconcile only through `getApplyStatus`.
+Validate the encoded identity's nonempty size (at most 16,384 UTF-16 units)
+and actual Ditto format and license before mutation; never truncate, log or
+return identity data, fingerprints or secret-bearing diagnostics.
+
+Status is correlated to the exact operation and contains no secret. `PENDING`
+is not completion. `APPLIED` asserts that the exact identity and custom
+selection were durably persisted and read back and that identity is confirmed
+active in the current startup generation for the live session; it does not
+assert peer connectivity. `SAVED_PENDING_ACTIVATION` means saved and read back
+but not yet activated, including while disabled. `FAILED_SAVED` means saved
+and read back but activation failed. `REJECTED` means no mutation occurred.
+`UNCERTAIN` means commit, cleanup or startup outcome cannot be established;
+it must not release a fence while effects might remain. `UNKNOWN` means no
+reliable matching record, not proof of failure or permission to retry. Unknown
+codes, lost replies, timeouts, dead Binder and process death are also uncertain.
+Operation records are session-bound and may expire; neither a new session nor
+status loss proves an old operation had no effect. If a previously confirmed
+active identity is superseded or its current activation cannot be confirmed,
+do not continue reporting it as `APPLIED`.
+
+Implementations serialize local and managed writers, policy checks, persistence
+and runtime transitions; they fence and drain affected work and must not restart
+an engine when prior teardown is uncertain. Real cross-process authentication,
+grants, persistence, lifecycle and recovery require verification before use.
+
+The public SDK includes the unchanged `com.weartak.plugin.sdk.ditto.v1`
+discovery and ownership wire types. `quiesceBundledEngine()` may return true
+only after the bundled native Ditto instance and transport are closed and all
+subscriptions and workers have terminated. A false or uncertain result must
+deny the lease. Merely stopping synchronization is not sufficient. Acquisition
+must fence all endpoints against the same owner; local fencing alone is not
+proof of cross-host exclusion.
+
+The separately versioned legacy community-identity control is also included in
+the public SDK for host/plugin interoperability. `PluginInitParcel.hostExtras`
+may carry its version and Binder only, never raw identity or credentials. The
+host must authenticate the calling plugin and gate identity reads on the active
+authorized lease; failed authorization or inactive sessions return the contract's
+failure status without identity. Implementations enforce the existing 16,384
+character encoded maximum and 65,536-byte decompressed maximum. The encoded
+community identity contains key and license material and must never be logged.
+This control is not part of the runtime data API.
+
+#### Experimental lease-bound startup identity
+
+`com.weartak.plugin.sdk.dittostartup.v1.IDittoStartupIdentityV1` is an additive,
+host-owned control, separate from the runtime data API and legacy Community V1.
+It is not implemented or advertised by this SDK. The host may offer its Binder
+and exact version in `PluginInitParcel.hostExtras` only after authenticating the
+plugin; Binder possession and the version do not authorize a read.
+
+Each control is permanently bound to one authenticated connection, session
+Binder and positive generation. Before each call, capture the actual Binder UID
+and authenticate the package and current signer outside ownership locks; under
+the revocation lock recheck that identity snapshot, connection, lease and gate.
+After loading the selected identity, recheck before authorizing a response.
+Package updates and Binder death are observed asynchronously. A dead, replaced,
+stale or unauthorized caller must never receive identity.
+
+`readStartup` accepts a positive, strictly increasing, never-reused read ID;
+only one read may be outstanding per lease. Register it before loading data.
+On success the Bundle contains only code, matching read ID, validated TAK UID,
+encoded selected identity and a host-generated unpredictable 16-byte nonce,
+unique to that read and bound to its lease and read ID. Fields and types are
+`code` (int), `readId` (long), `uid` (string), `identity` (string) and `nonce`
+(byte array). A failure contains only its code and no sensitive data.
+The host rejects unavailable/placeholder UIDs, enforces the declared UTF-16
+and strict UTF-8 bounds, the existing encoded and decompressed identity limits,
+does not log any of them, and does not create new durable copies.
+`isValidReadResult` checks response shape and bounds only; it cannot establish
+authentication, an active lease, identity validity or nonce unpredictability.
+
+`finishRead` requires the matching nonce and `USED` or `DISCARDED`. Call it only
+after the original synchronous read returned and the bounded startup handoff
+finished, or the result was discarded. Nonce possession demonstrates receipt
+by the trusted caller, not honest use or erasure. Reject incorrect, reused or
+stale nonces without changing any outstanding read. The plugin fences new local
+uses first, then `beginDrain` closes host read admission without waiting.
+`finalizeRevoke` returns `PENDING` until every issued response is acknowledged;
+it succeeds only after the drain. Acknowledgment closes bookkeeping, not the
+native engine. Host-originated revocation also requires confirmed plugin-side
+fencing and drain. Do not hold ownership locks across Binder, package-manager,
+identity loading or native calls. Lost replies or acknowledgments, timeout,
+death, failed drain or uncertain shutdown retain the ownership fence; no
+idempotent recovery from a lost acknowledgment is defined. Read IDs never wrap
+or repeat within a lease. Host may retire a failed read without acknowledgment
+only when it knows no sensitive response was issued. A lost reply or malformed
+success, including a missing nonce, leaves the read uncertain; never retry it
+as a clean read. Local fencing must serialize with startup side effects.
+
+An already-authorized Binder reply may arrive after revocation or death is
+observed and cannot be recalled. The plugin must revalidate its exact lease
+before admitting any use and discard stale results; no callback or nonce proves
+that copied bytes were erased. This protocol does not establish native teardown,
+recovery, remote sender trust or permission to restart the bundled engine.
+Real cross-process authorization, races, drain and teardown require verification
+before this capability can be enabled.
+
+#### Experimental selected PDL transfer
+
+`com.weartak.plugin.sdk.pdltransfer.v1` is a separate, optional host-owned
+control for migrating the selected COMMUNITY or CUSTOM source and its effective
+encoded identity. It does not preserve inactive custom identity or enabled
+state; complete migration requires the separate `pdlsnapshot.v1` control. It
+is not implemented or advertised by the SDK. Only the
+exact version and Binder may appear in `PluginInitParcel.hostExtras`; never put
+the source, identity, transfer ID or nonce there. Binder possession is not
+authorization. Authenticate the actual caller UID, package, current signer and
+live transport session on every call, and fence the control on replacement or
+death. Never log the identity, nonce, equality fingerprints or a result Bundle.
+
+The plugin chooses a bounded immutable transfer ID. The host allows one
+outstanding transfer per session and reads source and effective identity from
+one consistent selection snapshot. A successful `read` Bundle contains only
+`code` (int), `transferId` (string), `source` (int), `identity` (string) and
+`nonce` (16-byte array). The nonce is cryptographically random, bound to that
+transfer and exposed only in a successful response. A repeated read of the same
+transfer in the same live session returns the same content and nonce while the
+snapshot remains valid. Other transfers are busy. Failure Bundles contain only
+`code`. Unknown codes, unexpected fields and malformed responses fail closed.
+The identity limit is 16,384 UTF-16 units. Oversized values fail explicitly;
+never truncate. Empty, invalid or expired CUSTOM selections are transferred
+unchanged and must not silently fall back to COMMUNITY. Unknown stored source
+values fail closed. Migration does not itself validate startup eligibility.
+
+Before `acknowledge`, the plugin durably stages and reads back the complete
+source, identity, transfer ID and nonce, without changing its prior confirmed
+selection. The host checks the exact session, transfer, caller and nonce and
+revalidates both source and effective identity against one serialized selection
+update. All selection writers must participate in that serialization. The
+host retains its originals. A successful acknowledgment confirms only this
+point-in-time comparison; it does not prove plugin honesty, later revocation or
+native shutdown. A same-session acknowledgment retry may report the prior
+success only after authenticated current-state checks prove it still applies.
+Lost replies, death, changed selection or any unprovable outcome remain
+uncertain; keep staged data inactive and perform a fresh authenticated transfer
+after reconnect. A separate lifecycle fence is required for subsequent host
+selection changes. No ownership lock may be held across Binder or other IPC.
+
+#### Experimental point operations
+
+`com.weartak.plugin.sdk.point.v1` defines an optional, separate host control
+and plugin callback for point upserts and deletes. The SDK implements neither
+endpoint and does not advertise this protocol. The host may offer the exact
+version and `IPointHostV1` Binder in `PluginInitParcel.hostExtras` using
+`PointContractV1.EXTRA_VERSION` and `EXTRA_CONTROL`. The plugin registers an
+`IPointEndpointV1` for the current host-issued transport session. Registration
+and every operation require actual Binder UID, package, current signer and
+connection checks; recheck the session before side effects. A Binder handle,
+session ID, peer, owner or callsign supplied in a parcel is not authentication.
+Close or replacement fences the control and callback. No existing V1 interface
+or parcel layout changes.
+
+Each operation carries a direction, kind, stable origin operation ID, owner,
+point UID, original event time, canonical revision and optional peer and
+callsign. Remote operations require the peer; local operations do not supply
+one. The host maps the plugin's peer to its existing source namespace and
+preserves local ownership. A remote delete removes only that source's copy and
+must not remove a newer or locally owned point. The owner and peer are logical
+attribution, not authenticated remote authority. Revision is the lowercase
+SHA-256 of reconstructed canonical Ditto CoT, not necessarily the original
+outbound XML. It may be absent only for a host-to-plugin upsert; its successful
+result supplies the computed revision. A delete carries the original revision
+and event time plus deletion time. Existing unpublished local deletes remain
+local-only; published deletes require the original point record.
+
+Payload kind and length are explicit. Upserts carry UTF-8 CoT up to 256 KiB;
+host-to-plugin published deletes carry the point-specific original JSON record
+up to 384 KiB; plugin-to-host deletes have no payload. A payload is sent via
+the supplied file descriptor as exactly the declared number of bytes followed
+by EOF, without a separate length prefix. Reject malformed, truncated, extra or
+oversized data and validate the point-specific schema and metadata against the
+decoded content; never truncate or log payloads. Receivers must use bounded
+workers, deadlines and cancellation, own and close descriptors, and fence
+transfers on connection death or session replacement. Senders must write
+concurrently with synchronous calls rather than block the Binder or UI thread.
+
+`LOCAL_PROCESSED` is not a durable commit or remote delivery.
+`DURABLE_COMMITTED` may be returned only after the receiver actually commits
+the mutation and same-operation deduplication atomically. `RETRYABLE`,
+`REJECTED`, `UNKNOWN` and `LOCAL_POINT_PROTECTED` are distinct outcomes;
+unknown codes and transport failures fail closed. Retry an uncertain operation
+with the same ID and identical content; reject reuse of an ID for different
+content. Do not clear durable pending work on local processing alone.
+This contract does not implement persistence, replay, migration, reconciliation,
+or native shutdown. Existing records and watermarks require a separately
+verified point-specific migration and recovery before activation.
+
+#### Experimental paired point cutover and readiness
+
+`pointcutover.v1.IPointCutoverV1` exposes one session-bound paired snapshot and
+an acknowledgement; `activation.v1.ITransportReadinessV1` separately promotes
+that same preactivation registration. Each control is optional and independently
+versioned, using its contract's version and Binder extras. Existing V1 interfaces
+and parcel layouts are unchanged. Neither control is implemented by this SDK.
+
+The point snapshot is a bounded, immutable, read-only regular file: `WTPAIR01`,
+then big-endian unsigned version, local count and watermark count, followed by
+sorted records. Each record contains a 64-byte lowercase hexadecimal key, a
+big-endian unsigned JSON byte length and exact strict UTF-8 JSON. Per-store JSON
+is limited to 8 MiB; local records to 4096 and 384 KiB each, watermarks to 8192,
+and the complete frame to 17,612,820 bytes. Read metadata carries the exact
+length, counts, SHA-256, transfer ID and nonce. Receivers must verify every
+bound, type, record, order, digest and EOF, use bounded cancellable I/O and close
+descriptors. Unrepresentable legacy strings fail closed, never get replaced.
+
+Authenticate each call against the live binding, actual UID, package, signer,
+callback and session; possession of an ID or Binder is not authorization. The
+plugin durably imports and reads back both stores and a completion marker before
+ACK. The host rechecks the complete original snapshots and persistent writer
+fence, retains originals, and treats ACK as plugin attestation, not independent
+proof. Lost replies, timeout, death or change remain uncertain.
+
+Before native startup, negotiate a false-runtime registration and permit only
+authenticated migration. Normal traffic stays unavailable. After migration and
+startup, promotion revalidates the live binding, source and fence; it uses the
+same session without replacing or resetting admission state. A lost promotion
+reply requires admission closure and proven revoke/drain, not status-only
+recovery. `cutover.v1.ICutoverCompletionV1` separately exposes authenticated
+one-time migration state and completion. The host persists `PREPARED` with a
+random 128-bit cutover ID, frozen snapshots and writer fences. After importing,
+reading back and acknowledging PDL and paired points, the plugin persists an
+immutable original migration receipt with that ID. The host revalidates the
+binding, acknowledgements and frozen state, then persists `COMPLETED` before
+confirming; a matching plugin receipt is an authenticated attestation, not
+independent proof. A later binding must reconcile the completed ID against its
+own intact receipt and obtain a binding-specific grant before promotion. It
+must never reimport frozen data after completion; a missing or mismatched
+receipt requires recovery. Lost commit replies require revoking and draining
+the old attempt before reconciliation; state alone cannot prove drain or
+promotion. Do not log IDs or identity data.
+
+During one-time PDL migration the host durably freezes its legacy
+identity writers and bundled runtime, retains original data and never falls
+back to the bundled owner after the freeze. The separately negotiated
+`pdlsnapshot.v1` dedicated migration control preserves enabled state, selected
+source, Community identity and nullable retained custom identity in one frozen
+snapshot; null and empty differ. Enabled is point-in-time only: host policy
+remains authoritative and its latest revision must be reconciled before
+promotion. The effective identity is derived without truncation or fallback
+from those fields. This control does not replace live managed policy; never
+transport identity data in generic messages. The plugin owns later identity
+settings and local reconfiguration. It must retain its dirty recovery fence
+and prohibit restart until its own shutdown is proven. Successful completion
+of [Ditto 4.14.7 `close()`](https://software.ditto.live/android/Ditto/4.14.7/api-reference/ditto/live.ditto/-ditto/close.html)
+shuts down Ditto and releases its resources, but app-owned work and admitted
+calls must also drain. A void lifecycle stop, close invocation, exception or
+timeout does not prove completion. The host separately revokes admission and
+drains its admitted effects. Rollback or another owner requires a separately
+verified shutdown protocol. Production remains disabled until authentication,
+persistence, crash recovery and lifecycle behavior are implemented and verified.
+
+#### Experimental host enable policy
+
+`enablepolicy.v1` is an optional same-binding host control for the enabled
+setting, not identity or command transport. The host remains authoritative for
+local enable requests, phone management and Android managed updates. It
+serializes lock checks and changes against a durable monotonic revision; managed
+batch updates retain their distinct authority and unrelated settings. Existing
+local-editor and privileged-command checks remain path-specific.
+
+The plugin registers a death-linked callback before reading state. Its
+notifications are lossy hints: resynchronize after reconnect and fail closed
+when policy is unavailable. `ACCEPTED_PENDING` is host admission, not plugin
+application; an ambiguous request has no promised idempotent retry. The plugin
+fences and drains affected work and durably applies the latest revision before
+reporting `APPLIED`. Stale reports cannot clear pending; `FAILED` remains for
+that revision until successful application or a newer pending revision. Both
+sides must fence admissions through policy transitions and reconstruct volatile
+phone state before reopening.
+This wire implements none of those guarantees; production remains gated.
+
+#### Experimental migration broker retirement
+
+`brokerretirement.v1` is an optional, independently negotiated host control for
+retiring a migration-only preactivation binding. Authenticate the actual
+caller, signer and live session; close admission and revoke the registration
+before waiting for all admitted host migration and policy operations, deferred
+effects and policy observer work to finish. Serialize retirement with
+registration and promotion, reject stale calls, and do not hold transport locks
+across the bounded drain. `RETIRED` attests only this host-side drain, not
+already-sent replies or callbacks, plugin-side work or native shutdown. The
+plugin must separately fence and drain its own calls and callbacks. An absent
+control, non-`RETIRED` response, timeout, lost reply or death proves nothing;
+retrying is not a promised recovery mechanism. The SDK implements none of
+these guarantees.
+
+#### Experimental bounded CoT stream
+
+`cotstream.v1` is an optional independently negotiated wire schema on the same
+promoted authenticated transport session; it does not implement a transport or
+authorize CoT. It covers PLI, chat and alerts only; point mutations use the
+separate typed point protocol. Credentials, enrollment, identity provisioning,
+privileged commands, routes and unclassified content are excluded. Origin and
+category must come from the trusted producer or collection and must be checked
+against strict structural and semantic allowlists before side effects. Remote
+peer and source fields are unverified attribution, not proof of authorship.
+Host-local authority cannot be inferred from caller-supplied sender metadata.
+
+Each message carries a stable ID, channel, origin, category, bounded metadata,
+exact length and SHA-256. Attribution fields are limited to 512 UTF-16 units
+and 1536 UTF-8 bytes; message and channel IDs are limited to 128 of each.
+Host-to-plugin requires a deadline; plugin-to-host requires a peer and omits the
+deadline. Reject unsupported metadata, malformed Unicode, direction mismatch,
+and oversized input without truncation. Downstream support for wider attribution
+has not been established.
+
+The sender provides a fresh read-only regular-file descriptor at offset zero
+for an immutable 1..262144-byte UTF-8 XML snapshot. The receiver verifies file
+type and access mode, exact bounded length, digest, strict UTF-8, EOF and
+authorized CoT semantics before side effects; use bounded cancellable work and
+close descriptors on all paths. Atomically choose the negotiated inline or
+stream route and reserve the same ID and capacity in shared accounting. A
+matching duplicate cannot redeliver and does not imply completion; changed
+metadata or digest is a conflict. `ADMITTED_VOLATILE` means queued locally,
+`LOCAL_PROCESSED` means local processing completed; neither promises durability
+or peer receipt. `CHANNEL_SUBMITTED` requires a confirmed local Ditto write and
+shared delivery accounting.
+
+Authenticate every call and registration against the actual Binder UID,
+package, current signer, session, binding and callback. Register one endpoint
+only, linked to death, without replacement or accounting reset; callbacks must
+be ready before admission. On failed or uncertain registration, death, timeout
+or lost reply, close admission, cancel and close descriptors, and prove both
+directions drained before reuse or restart. Never blindly retry or fall back
+after an ambiguous response. This schema does not provide authorization,
+shared accounting, a retained producer outbox, restart recovery or drain proof;
+production activation remains blocked until those are implemented and verified.
+
+Every runtime method carries the session Binder; all except initial acquisition
+also carry the generation returned by acquisition. On every call the plugin must
+authenticate the actual Binder calling UID, package, and signer. After
+acquisition it must also validate the caller against the current exclusive
+owner and check the session Binder and generation against the active lease,
+rejecting stale, revoked, dead, or non-owner callers. Never trust a
+caller-supplied identity.
+Validation and authorization must also apply to local-interface calls; establish
+and document the UID boundary when deployed in-process.
+
+`getStatus`, `start`, `stop`, `publishCot`, `sendChat`, `registerListener`, and
+`unregisterListener` return `DittoRuntimeResultParcel`: `OK` includes a status
+snapshot; failure codes carry no status or sensitive details. Unknown codes and
+states are not success or readiness. `READY` alone indicates readiness; start
+and stop acceptance need not mean the transition has completed. Calls are
+synchronous: run off the UI thread, and treat Binder transport failure as an
+unknown outcome rather than success or an automatic retry. Start/stop and
+listener registration/removal are idempotent for the same active lease.
+`STOPPED` is reported only after every runtime worker and transport has stopped
+and the native Ditto instance is absent or `Ditto.close()` has succeeded. Close
+failure, timeout, or any uncertain teardown must never be reported as `STOPPED`.
+An ownership release result alone does not establish this runtime status.
+
+CoT carries one complete XML event (including tracks); chat carries opaque
+conversation and message IDs, text, and UTC epoch milliseconds. Implementations
+must enforce `DittoRuntimeValidator` limits on both calls and callbacks, reject
+invalid or oversized inputs with `INVALID_ARGUMENT`, and validate CoT and chat
+domain semantics before use. Limits are UTF-8 bytes: CoT 32,700, chat text
+16,384, each ID 128; empty/blank or malformed Unicode and negative timestamps
+are invalid. These limits do not replace safe XML parsing. No payload, secret,
+or credential logging is permitted.
+
+At most eight listeners per lease; duplicate registration is idempotent and a
+ninth distinct listener returns `LIMIT_EXCEEDED`. Implementations must bound
+callback production and handle slow or dead recipients without unbounded queues.
+Callbacks are one-way and carry the session and generation, so hosts must discard
+stale or invalid payloads. Implementations must unregister on listener Binder
+death or lease termination, stop the runtime and suppress further delivery when
+the lease ends, and release lease-scoped resources. Already queued callbacks may
+arrive after removal or revocation; recipients must verify the current lease.
+Do not invoke callbacks while holding ownership locks.
+
+### Draft Ditto drain v1
+
+`com.weartak.plugin.sdk.dittodrain.v1.IDittoDrainV1` is a separate, draft
+plugin-owned drain contract, independent of lifecycle and chat versions. Its
+explicit service identifiers are draft only; binding permission and
+implementation are not provided. Its dedicated permission requires verified
+host-signer eligibility before activation. It binds a random operation ID
+to the authenticated connection and live session/generation, and requires a
+durable host fence before IPC. `DRAINED` is a plugin assertion, not proof by
+the SDK. Lost replies, death, unsupported endpoints, and lost operation records
+retain the uncertainty fence. No cross-restart recovery is defined; a new
+session or generation cannot clear an old fence. See the contract for the
+required admission, drain, authentication, and restart invariants.
+Both host and plugin drain barriers must complete before replacement; the
+plugin's `DRAINED` does not prove host callback or effect completion. A host
+without the actual exclusive ownership lease cannot use this draft.
+
+### Draft Ditto lifetime v1
+
+`com.weartak.plugin.sdk.dittolifetime.v1` defines a separate, optional
+incarnation broker and host witness. Before reserve-only V1 acquisition, the
+host must authenticate and independently qualify the implementation and
+persist its unresolved fence. The dedicated runtime registers a lifetime
+Binder against the exact lease and host-issued incarnation before native open.
+Version and grant claims alone prove neither process confinement nor native
+quiescence. After observer loss or uncertain effects, no cross-restart recovery
+is defined; keep the fence closed. The SDK supplies wire definitions, not the
+service, permission, persistent fences, or runtime implementation. See
+`DittoLifetimeContractV1` for the ordering and independent drain requirements.
 
 ### Optional PKCS#12 staging v1
 
@@ -154,6 +673,98 @@ Sensitive fields have no independent app-layer encryption in v1: they rely on th
 Nearby Connections UKEY2-encrypted connection plus mutual code confirmation and
 receiver acceptance, with memory-only handling. Never log, persist, or display
 secret values.
+
+### Optional HAIL authorization coordination v1
+
+`hailauth.v1` is an additive, same-binding side-Binder contract. Hosts advertise
+`EXTRA_VERSION`, a fresh unpredictable 16-byte `EXTRA_NONCE`, and the host
+control Binder in `PluginInitParcel.hostExtras`; plugins return the same version
+and nonce and their control Binder in `PluginStatusParcel.extras`. The nonce is
+freshness metadata, not a credential. Both sides authenticate actual Binder UID,
+package, current signer and live binding on every call; reject absent, malformed
+or unsupported peers. Never put telemetry or identity data in this contract.
+
+Each new binding starts fenced, with positive plugin generation and core
+generation zero / core policy unavailable. The first authenticated core notice
+must carry a fresh positive generation and unavailable policy; a later notice
+supplies the actual policy. Generations never wrap or get reused within a
+binding. Equal-generation equal-policy notices are idempotent and do not echo
+invalidation; stale or conflicting notices are rejected. Exhaustion, death,
+failure and ambiguous results fail closed.
+
+On plugin-side change the plugin fences and increments its generation before
+dispatching synchronous `IHailAuthHostV1.invalidate` on a separate worker,
+outside locks. Host validates the caller and fences before returning `OK`.
+This confirms only host admission fencing, not completed work. On a core change,
+host fences and increments its generation before `reportCorePolicy`; plugin
+fences before returning. A timeout or lost response never proves either fence or
+drain; late replies must be checked against nonce, generations and current Binder.
+No locks may be held across IPC.
+
+Host calls `ackHostDrain` only after all older affected host workers and queued
+output, including final irreversible sink handoffs, actually complete or are
+fenced. `readBarrier` reports `DRAINED` only for the current tuple after that
+ACK and completion of all older affected plugin workers. Stale ACKs never clear
+a newer barrier; cancellation or timeout alone is not completion. Barrier status
+does not authorize collection or imply remote delivery. Completed bilateral
+drain is the revocation boundary: bytes already handed off cannot be recalled.
+Host must recheck policy, binding and tuple at PLI admission and final sinks.
+PLI snapshot extras carry the nonce and both generation keys; preserve the
+existing PLI request ID. Validate the tuple again on return. The SDK supplies
+metadata and shape checks, not authentication, policy enforcement or draining.
+Existing PLI ABI and legacy bridge remain unchanged; unsupported peers must
+not use this contract as a fallback authorization.
+
+### Optional PLI detail provider v1
+
+The host may advertise this independently versioned extension in
+`PluginInitParcel.hostExtras` with `com.weartak.plugin.pli.version` (Int `1`).
+`PliDetailContractV1.hostSupportsPliDetails(hostExtras)` checks that exact
+version. The host calls the appended `IWearTakPlugin.buildPliDetails(Bundle
+snapshot)` directly on the already-bound plugin service; no callback Binder is
+registered or forwarded. The method is appended after `initializePluginV3`,
+preserving all existing AIDL transaction IDs. It is wire-compatible with old
+hosts/plugins that do not call/implement the new transaction, but adding it to
+the AIDL makes existing `IWearTakPlugin.Stub` implementations source-incompatible
+until they implement it when rebuilt. Rebuilt plugin integrations must implement
+the method. The host must handle an unsupported transaction from an older plugin
+by continuing ordinary PLI processing without retrying the PLI request.
+
+The request snapshot Bundle has these keys:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `requestId` | String | Request identifier |
+| `eventTimeMillis` | Long | PLI event time, Unix epoch milliseconds |
+| `deviceUid` | String | Device CoT UID |
+| `callsign` | String | Device callsign |
+| `physioSampleTimeMillis` | Long | Host physio snapshot capture time, Unix epoch milliseconds; not individual vital acquisition time |
+| `activeManualEmergency` | Boolean | Whether manual emergency is active |
+| `heartRateBpm` | Int | Optional; absent if unavailable |
+| `skinTemperatureF` | Float | Optional; Fahrenheit, absent if unavailable |
+| `ageYears` | Int | Optional; absent if unavailable |
+| `weightKg` | Int | Optional; absent if unavailable |
+| `managedHailEnabled` | Boolean | Optional host-managed override; absent when policy is released |
+
+`PliSnapshotV1.fromBundle` checks presence and types; it does not establish
+freshness or clinical validity. Combat ID belongs to the plugin, not this
+snapshot. A true `managedHailEnabled` overrides the plugin's local toggle; the
+host skips the provider when managed policy is false. When the key is absent,
+the plugin preserves its local standalone choice. The result Bundle has `status` (Int): `OK=0`, `DISABLED=1`,
+`UNLICENSED=2`, or `ERROR=3`. Only `OK` carries `details`, an
+`ArrayList<Bundle>`; each detail contains `tag` (String), `attributes`
+(Bundle with String values only), and optional `text` (String).
+`PliDetailV1` and `PliDetailContractV1.providerResult` construct this shape.
+These are structured values, never XML; the host must validate allowed and
+reserved tags, names, attributes and XML scalars, then escape values itself.
+The host may reject invalid or oversized responses and discard late results.
+Providers must not send credentials, license keys, or other secrets in details.
+Neither this extension nor these helpers define credential migration.
+
+Include the generated `com.weartak.plugin.sdk.pli.v1` classes once per APK from
+the public SDK; do not duplicate them in a host-services artifact. Plugin and
+host must use compatible pinned SDK revisions. These APIs alone do not add host
+support or guarantee an optional plugin is installed or enabled.
 
 ### Hosted main UI actions
 
@@ -403,6 +1014,67 @@ Before enabling a publisher, an authorized maintainer must:
 Until these prerequisites are established, there is no release job, GitHub
 write operation, or downloadable SDK release endpoint. Consumers must continue
 using the pinned-source build procedure above.
+
+### Optional LACE control v1
+
+`com.weartak.plugin.sdk.lace.aidl.ILaceControlV1` is an additive synchronous,
+host-implemented extension, not an implementation in the SDK. A host advertises
+Boolean `true` under `LaceContract.EXTRA_CAPABILITY` (`laceV1`) and its Binder
+under `EXTRA_CONTROL` (`laceControlV1`) in `PluginInitParcel.hostExtras`. Both
+are required; missing capability, incompatible replies and Binder failures are
+unavailable, never successful defaults. Calls must run off the UI thread.
+
+The host authenticates the actual Binder UID, package, current signer and active
+compatible connection on every call, including reads; Binder possession is not
+authorization. Revocation ends access. The host owns persistence and outbound
+self-marker CoT remarks; the plugin owns its editing UI. No chat fallback.
+
+| Call | Meaning |
+| --- | --- |
+| `read()` | Return the authoritative snapshot. |
+| `save(expectedRevision, mutationId, report)` | Persist the full report and host-assigned timestamp, and activate it. |
+| `reset(expectedRevision, mutationId)` | Clear report and timestamp and deactivate it. |
+| `setActive(expectedRevision, mutationId, active)` | Change reporting preference without changing saved report or timestamp; activation requires a saved report. |
+
+`LaceReportParcel` carries `liquid`, `ammo`, `casualty`, `equipment` statuses
+(`GREEN`, `YELLOW`, `RED`, `BLACK`); `urgentWia`, `priorityWia`, `routineWia`,
+`kia` counts (0..99); and nullable `liquidNeeds`, `ammoDetails`,
+`equipmentNotes`. Each note is at most 512 UTF-16 code units, with well-formed
+Unicode, no ISO controls or U+FFFE/U+FFFF. Punctuation is allowed and the host
+must escape text for XML. Null and empty notes both mean no note downstream.
+`LaceContract.isValidReport`, `isValidNote` and `isValidMutationId` provide
+shared input validation; the host must validate independently at its boundary.
+
+`LaceStateParcel` has a nonnegative durable `revision`, nullable `report` and
+`savedAtEpochMillis`, retained `active`, host-computed `contributing`, and
+nullable `lastMutationId`. Contributing requires an active saved report and an
+installed, enabled, verified compatible plugin; transient Binder reconnection
+alone does not suppress reporting. Plugin disable or removal suppresses
+reporting without deleting saved data.
+
+`LaceResultParcel(accepted, code, state)` codes are `OK=0`,
+`REVISION_CONFLICT=1`, `INVALID_REQUEST=2`, `UNAUTHORIZED=3`,
+`INACTIVE_SESSION=4`, and `PERSISTENCE_FAILED=5`. Success requires `accepted`,
+`OK`, and a nonnull authoritative snapshot; failure requires `accepted=false`.
+Conflict may include current state; authorization failures must not disclose it.
+Unknown codes or contradictory result shapes are protocol errors.
+
+Writes require a nonnegative expected revision and a mutation ID of 1..128
+ASCII characters from `[A-Za-z0-9._-]`. The host serializes all writes, compares
+revision and durably persists report, timestamp, active state, revision and
+mutation identity together before acknowledging. Increment revision for each
+new successful mutation, never wrap it. Storage failure must not emit or
+acknowledge uncommitted state. An identical retry of the last successful
+mutation, including operation, expected revision and payload, is recognized
+before CAS without repeating effects; reuse of that ID for another request is
+invalid. A stale revision conflicts. A lost reply is uncertain: read and
+reconcile `lastMutationId`; do not blindly replay after disconnect or conflict.
+Refresh and require a new explicit action with a fresh ID. Host integration must
+verify authentication, durability, idempotency, XML escaping and reporting.
+
+This repository has no downloadable SDK AAR release endpoint. Both host and
+plugin consumers must use the existing pinned canonical source-build process
+for matching debug and release variants; do not silently use older AARs.
 
 ### Optional MOPP/PPE control v1
 

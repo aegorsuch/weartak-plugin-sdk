@@ -61,4 +61,10 @@ interface IWearTakPlugin {
      * the earlier control planes as well as [controlV3]; older hosts never call this method.
      */
     void initializePluginV3(in PluginInitParcel init, in IWearTakPluginControl control, in IWearTakPluginHostControlV2 controlV2, in IWearTakPluginHostControlV3 controlV3);
+    /**
+     * Optional synchronous PLI detail request. Appended to preserve all existing
+     * transaction IDs. Hosts must negotiate support and tolerate older plugins
+     * that do not implement this transaction.
+     */
+    Bundle buildPliDetails(in Bundle snapshot);
 }
