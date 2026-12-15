@@ -69,6 +69,7 @@ The generated AARs are in `build/outputs/aar/`. The WearTAK plugin template cons
 - Optional extensions negotiated through `PluginInitParcel.hostExtras`: MOPP/PPE control v1 and plugin route status v1.
 - Optional host-owned LACE control v1, independently negotiated through `hostExtras`.
 - Optional host-owned raw PPG stream v1, independently negotiated through `hostExtras`.
+- Optional host-owned TAK GPT state and chat navigation v1, negotiated through `hostExtras`.
 - Optional plugin-owned Ditto runtime endpoint v1, independently versioned with host-neutral ownership.
 - Optional plugin-owned custom Ditto PDL provisioning control v1, independently versioned.
 
@@ -77,6 +78,29 @@ The v3 initializer is appended to the base AIDL surface so existing v1/v2 Binder
 The v3 sources match upstream `WEARTAK-261` commit
 `8f08374b69ed0dd0cfbffc22487a2e016a9abf72`. Consumers requiring v3 must not use
 older SDK main-branch artifacts that omit this API.
+
+### Optional TAK GPT control v1
+
+The host may advertise `TakGptContractV1.EXTRA_VERSION` (int, exactly `VERSION`)
+and `EXTRA_CONTROL` (`ITakGptHostV1` Binder) in `PluginInitParcel.hostExtras`.
+Both are required; missing or unknown versions and missing controls are unsupported.
+Existing Binder transactions and parcel layouts are unchanged. The SDK supplies
+the contract, not discovery or navigation implementations.
+
+`getState()` returns a coarse `TakGptStateV1`; unknown states are not availability.
+`openChat()` is for explicit user actions only. `RESULT_ACCEPTED` acknowledges a
+navigation request, not visible UI or message delivery; unknown results are not
+success. Do not retry an uncertain call blindly. Calls run off the UI thread;
+poll only while the UI is visible, no more often than every five seconds, and
+discard the Binder on stop, unbind or death. The host must authorize the actual
+caller and active binding for each call and respect Android activity launch
+restrictions.
+
+Discovery, source and generation scoping, selection, pins and routing are owned
+by the host. A bot-list name or presence is not verified identity or model
+health. Ambiguous, stale or unsafe routes must not silently open or pin a chat.
+The interface does not carry bot names, chat contents or credentials; older
+hosts require a visible unsupported state, not a fabricated bot or fallback.
 
 ### Optional raw PPG stream v1
 
