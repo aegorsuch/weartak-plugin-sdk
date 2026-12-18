@@ -6,6 +6,10 @@ This optional host-owned interface supports local user-facing actions and read-o
 tools. It provides no recognition engine, language model, network transport, command
 implementation, or medical-specific decision logic.
 
+For alert/deletion-only confirmation over foreground TAK GPT without notifications, use
+the [optional in-context extension](#optional-in-context-confirmation-v1). Legacy sessions
+retain their original behavior. Existing command AIDL and parcel layouts remain unchanged.
+
 ## Negotiation and compatibility
 
 Publish the extension in the existing `PluginInitParcel.hostExtras`:
@@ -163,3 +167,138 @@ only string values may be empty. Each serialized page, request and result must f
 before Binder framing. Paginate earlier when necessary; count caps alone do not ensure fit.
 Validate each page and aggregate IDs/revisions/cursors on the client; do not publish partial data.
 Existing consumer rules retain the new Binder and parcelable classes in minified consumers.
+
+## Optional in-context confirmation V1
+
+Package: `com.weartak.plugin.sdk.commands.confirmation.v1`. This is a separate capability,
+not new fields appended to existing `commands.v1` parcels:
+
+```aidl
+interface IVoiceCommandConfirmationHostV1 {
+    VoiceCommandPolicyV1 getPolicy(String commandId, String catalogRevision);
+    VoiceCommandConfirmationLaunchV1 getLaunch(String requestId);
+    int enableInContext();
+}
+```
+
+Advertise it alongside the original command capability through the same init extras:
+
+- `VoiceCommandConfirmationContractV1.EXTRA_VERSION`:
+  `com.weartak.plugin.commands.confirmation.version`, integer `1`.
+- `VoiceCommandConfirmationContractV1.EXTRA_CONTROL`:
+  `com.weartak.plugin.commands.confirmation.v1`, host-owned Binder.
+
+`VoiceCommandConfirmationContractV1.fromHostExtras(extras)` requires both command capabilities'
+exact versions and Binders. Discovery has no side effects; it does not enable contextual mode.
+
+### Opt-in and risk policy
+
+Client must call `enableInContext()` successfully **before** fetching a fresh catalog or invoking
+any command. Returns `OK`, `UNSUPPORTED`, `UNAUTHORIZED`, `INACTIVE`, `BUSY`, or `FAILED` using
+the original command code numbers. First enable requires a live authenticated binding, API 31+,
+and no pending legacy commands. Otherwise refuse, without changing mode or existing requests.
+Repeating successful enable on the same binding is idempotent and resets nothing.
+
+On first success, host invalidates previous snapshots and switches **only this binding** to
+contextual staging with no notifications. `getPolicy`/`getLaunch` require that mode; unenabled
+sessions return `INACTIVE`. Teardown revokes mode and capabilities. Legacy clients that do not
+opt in retain their existing behavior. A new client must not fall through from failed opt-in
+to notification-backed alert/deletion invocation. API 30 remains supported by the base SDK,
+but this optional launch path is unavailable because its verifier needs API 31 public APIs.
+
+`VoiceCommandPolicyV1(commandId: String, catalogRevision: String, code: Int, riskFlags: Int = -1)`
+is host-attested metadata for the exact command/snapshot. Risk flags are:
+
+| Constant | Value | Opted-in behavior |
+|---|---|---|
+| `RISK_UNCLASSIFIED` | -1 | Unavailable/disabled, never silently routine or generic confirmation |
+| `RISK_ROUTINE` | 0 | No confirmation |
+| `RISK_ALERT` | 1 | In-context host confirmation |
+| `RISK_DELETION` | 2 | In-context host confirmation |
+| `RISK_ALL` | 3 | Both alert and deletion; in-context host confirmation |
+
+Original catalog `confirmationRequired` must equal `(riskFlags != 0)` for known risks; a
+read-only query must be routine. `requiresConfirmation(riskFlags)` rejects unknown flags
+explicitly. `validatePolicy(policy, command, catalogRevision)` checks correlation, codes and
+consistency. Only `OK` carries classification; error policies carry `RISK_UNCLASSIFIED`.
+Policy errors: `UNSUPPORTED`, `UNAUTHORIZED`, `INACTIVE`, `INVALID_REQUEST`, `NOT_FOUND`,
+`STALE_CATALOG`, `BUSY`, `FAILED`, `UNCLASSIFIED`.
+
+Arbitrary plugin actions need trustworthy classification of their actual effects, not text
+matching of labels/action names, or unverified plugin claims. Host owns an allowlist/policy
+bound to authenticated plugin identity/signer, action ID, fixed arguments and accepted input
+semantics. Any change invalidates policy/snapshots. Do not expose actions whose risk cannot
+be established; do not remove confirmation simply because an action's label sounds harmless.
+This extension supplies host-attested policy, not a way for plugins to self-certify routine risk.
+
+### Staging and foreground launch
+
+After a valid alert/deletion request yields original `CONFIRMATION_REQUIRED`, client may call
+`getLaunch(requestId)`. This is **lookup only**: no caller-supplied target, command arguments,
+confirmation details, approval Boolean or caller-created Intent is accepted. Host only issues
+a capability for that same binding's already validated, immutable pending request. It must not
+create a request from an ID or issue a capability for routine, unvalidated, stale or unqueued work.
+
+`VoiceCommandConfirmationLaunchV1` fields in wire order:
+
+```kotlin
+requestId: String
+code: Int
+commandId: String? = null
+pendingIntent: android.app.PendingIntent? = null
+expiresAtElapsedRealtimeMillis: Long = 0
+```
+
+Only `OK` carries matching command ID, capability, and expiry. Errors have null command/intent
+and zero expiry. Launch errors include the policy error codes plus `EXPIRED=13`, `CONSUMED=14`;
+`UNCLASSIFIED=15`. `NOT_FOUND` means no eligible pending request in the caller's own binding;
+never reveal another binding's request or intent.
+
+Host creates an explicit private dialog-Activity PendingIntent using
+`FLAG_IMMUTABLE | FLAG_ONE_SHOT`, with unique identity across binding/request. Extras alone
+are not PendingIntent identity: bind uniqueness into the Intent identity/request code, and
+do not use colliding `FLAG_UPDATE_CURRENT` to replace retained request details. Store exact
+request and approval text host-side; intent data identifies only that retained record.
+No `NEW_TASK`, `NEW_DOCUMENT`, `MULTIPLE_TASK`, task reparenting, or new-task fallback.
+Host UI must appear as an overlay/dialog in the foreground caller's TAK GPT task, never
+a separate notification or notification-permission-dependent path.
+
+Expiry uses same-device `SystemClock.elapsedRealtime()`, at most `MAX_LIFETIME_MS=60000` from
+original staging. Repeated lookups return the same unconsumed intent and original expiry;
+they never reset expiry or mint another attempt. The capability survives the issuing Binder
+return, but host cancels it and pending UI on teardown, expiry, rejection or consumption.
+
+Before launching, client calls:
+
+```kotlin
+VoiceCommandConfirmationValidatorV1.validateLaunch(
+    launch, request, authenticatedHostPackage, authenticatedHostUid,
+    android.os.SystemClock.elapsedRealtime(),
+).toResult().getOrThrow()
+```
+
+Validation checks matching IDs, known status, payload/error exclusivity, monotonic expiry,
+creator UID/package, immutable flag and activity type. It explicitly refuses successful launch
+on API 30. A valid error response is not a launch: caller must also branch on `launch.code == OK`.
+SDK validation cannot inspect the one-shot creation flag, verify server records or enforce
+foreground state; host/client integrations must establish those guarantees themselves.
+
+Launch **only** after explicit user intent from a currently foreground Activity, through
+`Activity.startIntentSenderForResult`, with null fill-in Intent and zero flag overrides.
+No background/service launch, automatic retry, notification or new-task fallback. A launch
+exception/cancellation is not approval; do not remint a new request/intent automatically.
+Android background-activity restrictions still apply; refuse if safe contextual UI is unavailable.
+
+PendingIntent is a **bearer capability**, not proof of the actual launching UID. Matching
+creator identity authenticates its issuer, not its bearer. Host checks stored live binding,
+immutable request, target identity/enabled state, current schema/revision/risk and expiry
+both at UI entry and explicit approval. Use private host UI and never trust intent extras
+or an Activity result as approval. Consume pending state atomically **before dispatch**;
+Android one-shot delivery alone does not ensure one-shot execution. Replays, duplicate
+approvals, stale/session-closed/expired tokens must not execute. Denial/back/expiry closes
+review with no side effects.
+
+There is no approval/resume method or completion callback. Original CONFIRMATION_REQUIRED
+remains the caller's observation; opening UI, closing UI or RESULT_OK is not evidence that
+the command executed. Host alone approves and dispatches, preserving original at-most-once
+request records. The SDK implements contract/validation only, not host policy or UI.

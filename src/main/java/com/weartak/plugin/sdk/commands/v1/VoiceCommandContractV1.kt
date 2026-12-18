@@ -16,7 +16,7 @@ import android.os.Bundle
  *
  * Only explicit user intent may invoke. Confirmation-required commands return
  * [CONFIRMATION_REQUIRED] without dispatch. Host owns confirmation initiation: it may retain
- * the immutable validated request and present host UI/notification, executing only after the
+ * the immutable validated request and present host UI/notification on the legacy path, executing only after the
  * wearer approves there and all policy/revision checks pass again. If safe UI is unavailable,
  * do not dispatch. No caller assertion, token or argument can bypass confirmation. Caller may
  * report awaiting host confirmation; there is no completion callback or resume method.
@@ -41,6 +41,10 @@ import android.os.Bundle
  * never dispatch again. Callers must not automatically retry with a new request ID.
  * Replaying a confirmation request must not open another prompt or execute again; its original
  * CONFIRMATION_REQUIRED result remains the plugin's observation, even after host UI completion.
+ *
+ * Optional commands.confirmation.v1 adds explicit per-binding opt-in to contextual host UI
+ * without notifications, confirming only host-classified alerts/deletions. It does not change
+ * this wire contract or behavior for legacy sessions; see docs/local-voice-command-v1.md.
  */
 object VoiceCommandContractV1 {
     const val VERSION = 1
