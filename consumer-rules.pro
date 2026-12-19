@@ -40,3 +40,4 @@
 -keep class com.weartak.plugin.sdk.hailauth.v1.** { *; }
 -keep class com.weartak.plugin.sdk.commands.v1.** { *; }
 -keep class com.weartak.plugin.sdk.commands.confirmation.v1.** { *; }
+-keep class com.weartak.plugin.sdk.logshare.v1.** { *; }
